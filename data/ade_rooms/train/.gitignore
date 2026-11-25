@@ -1,0 +1,5 @@
+.venv/
+data/
+experiments/*/output/
+__pycache__/
+*.pyc

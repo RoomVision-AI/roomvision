@@ -1,0 +1,21 @@
+RoomVision AI — Catalog database migration 0001
+
+This package contains the original catalog SQL and migration unchanged.
+The missing Alembic configuration was added, so do NOT run 'alembic init'.
+
+1. Create Supabase project and save the database password securely.
+2. Unzip this package in your project folder (e.g. C:\roomvision\).
+3. Open PowerShell from the project folder and activate your Python venv.
+4. Install:    pip install -r backend\requirements.txt
+5. Make .env: copy backend\.env.example backend\.env
+6. In backend\.env, set DATABASE_URL to the Supabase Session pooler URL.
+   Replace postgresql:// with postgresql+psycopg://, fill password.
+   If password has URL-reserved characters, percent-encode them.
+   Never share .env or paste it into chat/GitHub.
+7. Run:
+      cd backend
+      alembic upgrade head
+      alembic current
+8. Open Supabase > Table Editor to confirm the 7 catalog tables.
+
+Do NOT run 'alembic downgrade base' on a database containing data.

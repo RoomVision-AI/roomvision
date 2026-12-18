@@ -32,8 +32,9 @@ load_dotenv(BACKEND_DIR / ".env")
 BASE_URL = os.environ.get("VEGA_BASE_URL", "https://vega.am")
 DATA_DIR = Path(os.environ.get("RV_DATA_DIR", BACKEND_DIR.parent / "data"))
 CACHE_DIR = DATA_DIR / "raw" / "vega"
-URL_LIST = CACHE_DIR / "sofa_urls.txt"
+URL_LIST = CACHE_DIR / "sofa_urls.txt"          # the sofa list (kept from before)
 SOFA_SEGMENT = "/sofas/"          # e.g. /furniture-interior/living-room-furniture/sofas/...
+DEFAULT_CATEGORY = "sofas"
 RETAILER_NAME = "Vega"
 NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 SITEMAP_MAX_AGE_S = 24 * 3600      # the sitemap is reused for a day
@@ -52,8 +53,8 @@ def _locs(xml_bytes: bytes) -> list[str]:
     return [el.text.strip() for el in root.iterfind(".//sm:loc", NS) if el.text]
 
 
-def discover(client: PoliteClient) -> list[str]:
-    """Read the sitemap index, then the product sitemaps, and keep the sofa pages."""
+def all_product_urls(client: PoliteClient) -> list[str]:
+    """Every product address in Vega's sitemap (sitemaps are reused for a day)."""
     index = client.get(BASE_URL + "/sitemap.xml", kind="sitemaps",
                        max_age_s=SITEMAP_MAX_AGE_S, timeout_s=SITEMAP_TIMEOUT_S)
     if index.status != 200:
@@ -66,33 +67,87 @@ def discover(client: PoliteClient) -> list[str]:
         res = client.get(sm, kind="sitemaps", max_age_s=SITEMAP_MAX_AGE_S, timeout_s=SITEMAP_TIMEOUT_S)
         if res.status == 200:
             all_urls += _locs(res.path.read_bytes())
-    sofas = sorted({u for u in all_urls if SOFA_SEGMENT in urlsplit(u).path})
-    english = [u for u in sofas if urlsplit(u).path.startswith("/en/")]
+    return all_urls
+
+
+def url_list_path(category: str = DEFAULT_CATEGORY) -> Path:
+    return URL_LIST if category == DEFAULT_CATEGORY else CACHE_DIR / f"urls_{category}.txt"
+
+
+def discover(client: PoliteClient, category: str = DEFAULT_CATEGORY) -> list[str]:
+    """Read the sitemap and keep the product pages of one category folder (default: sofas)."""
+    all_urls = all_product_urls(client)
+    segment = f"/{category}/"
+    found = sorted({u for u in all_urls if segment in urlsplit(u).path})
+    english = [u for u in found if urlsplit(u).path.startswith("/en/")]
 
     print(f"Product addresses in the sitemap: {len(all_urls)}")
-    print(f"Sofa addresses: {len(sofas)} (English /en/: {len(english)})")
-    chosen = english or sofas
+    print(f"'{category}' addresses: {len(found)} (English /en/: {len(english)})")
+    chosen = english or found
     if not chosen:
         print("No sofa addresses found. First 5 product addresses, to adjust the filter:")
         for u in all_urls[:5]:
             print("   ", u)
         return []
-    URL_LIST.parent.mkdir(parents=True, exist_ok=True)
-    URL_LIST.write_text("\n".join(chosen) + "\n", encoding="utf-8")
-    print(f"Saved the list to {URL_LIST}")
+    path = url_list_path(category)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(chosen) + "\n", encoding="utf-8")
+    print(f"Saved the list to {path}")
     for u in chosen[:5]:
         print("   ", u)
     return chosen
 
 
-def _url_list() -> list[str]:
-    if not URL_LIST.exists():
-        raise SystemExit("Run 'python -m scraper.vega discover' first.")
-    return [u for u in URL_LIST.read_text(encoding="utf-8").split() if u]
+FURNITURE_ROOT = "/furniture-interior/"
+SAMPLE_DIR = CACHE_DIR / "samples"
 
 
-def fetch(client: PoliteClient, limit: int, refresh: bool = False) -> None:
-    urls = _url_list()
+def category_counts(urls: list[str]) -> list[tuple[str, int, str]]:
+    """(category path, number of products, one example address), biggest first."""
+    by_cat: dict[str, list[str]] = {}
+    for u in urls:
+        path = urlsplit(u).path
+        if not path.startswith(FURNITURE_ROOT) or path.startswith("/en/"):
+            continue
+        cat = path.rsplit("/", 1)[0] + "/"
+        by_cat.setdefault(cat, []).append(u)
+    return sorted(((c, len(v), sorted(v)[0]) for c, v in by_cat.items()), key=lambda t: -t[1])
+
+
+def categories(client: PoliteClient, sample: bool, min_products: int = 5) -> None:
+    """List Vega's furniture categories; with sample=True also save one page of each
+    (as data/raw/vega/samples/<category>.html) so the parser can be extended for them."""
+    cats = category_counts(all_product_urls(client))
+    print(f"{'products':>8}  category")
+    for cat, n, _ in cats:
+        print(f"{n:>8}  {cat}")
+    if not sample:
+        return
+    chosen = [(c, n, ex) for c, n, ex in cats if n >= min_products and SOFA_SEGMENT not in c]
+    print(f"\nSaving one sample page for {len(chosen)} categories (about {len(chosen) * 3.5:.0f} s) ...")
+    SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
+    for cat, n, example in chosen:
+        try:
+            res = client.get(example, kind="pages")
+        except BlockedByRules as exc:
+            print("   skipped:", exc)
+            continue
+        if res.status == 200:
+            name = cat.strip("/").replace("/", "__") + ".html"
+            (SAMPLE_DIR / name).write_bytes(res.path.read_bytes())
+            print(f"   saved {name}")
+    print(f"\nDone. Zip the folder {SAMPLE_DIR} and send it.")
+
+
+def _url_list(category: str = DEFAULT_CATEGORY) -> list[str]:
+    path = url_list_path(category)
+    if not path.exists():
+        raise SystemExit(f"Run 'python -m scraper.vega discover --category {category}' first.")
+    return [u for u in path.read_text(encoding="utf-8").split() if u]
+
+
+def fetch(client: PoliteClient, limit: int, refresh: bool = False, category: str = DEFAULT_CATEGORY) -> None:
+    urls = _url_list(category)
     if limit > 0:
         urls = urls[:limit]
     saved = 0
@@ -108,18 +163,19 @@ def fetch(client: PoliteClient, limit: int, refresh: bool = False) -> None:
     print(f"\nDone. {saved} page(s) on disk, {client.requests_made} request(s) sent to the store.")
 
 
-def import_pages(engine, deactivate: bool = True) -> dict:
-    """Parse every saved sofa page and store it. Returns the run's counts."""
+def import_pages(engine, deactivate: bool = True, category: str = DEFAULT_CATEGORY) -> dict:
+    """Parse every saved page of one category and store it. Returns the run's counts."""
     from scraper.importer import category_ids, deactivate_missing, finish_run, retailer_id, save_product, start_run
     from scraper.vega_parser import ParseError, parse_product_page
 
-    urls = _url_list()
+    urls = _url_list(category)
     retailer = retailer_id(engine, RETAILER_NAME)
     run_id = start_run(engine, retailer)
     with engine.connect() as conn:
         categories = category_ids(conn)
 
     counts, problems, unknown_styles = Counter(), [], Counter()
+    slug_seen = None
     try:
         for url in urls:
             path = cache_path_for(CACHE_DIR, url, "pages")
@@ -128,6 +184,8 @@ def import_pages(engine, deactivate: bool = True) -> dict:
             counts["seen"] += 1
             try:
                 product = parse_product_page(path.read_text(encoding="utf-8"), url)
+                slug_seen = slug_seen or product.category_slug
+                counts["sized"] += product.width_cm is not None
                 with engine.begin() as conn:          # one transaction per product
                     result = save_product(conn, retailer, run_id, product, categories)
                 counts[result] += 1
@@ -151,11 +209,14 @@ def import_pages(engine, deactivate: bool = True) -> dict:
                "; ".join(problems[:5]) or None)
     deactivated = 0
     if status == "succeeded" and deactivate:
-        deactivated = deactivate_missing(engine, retailer, "sofa", urls)
+        deactivated = deactivate_missing(engine, retailer, slug_seen or category, urls)
 
     print(f"\nImport run {run_id}: {status}")
     print(f"  pages read {counts['seen']}, new {counts['new']}, changed {counts['changed']}, "
           f"unchanged {counts['unchanged']}, failed {counts['failed']}, marked inactive {deactivated}")
+    if counts["seen"]:
+        print(f"  with a size read from the page: {counts['sized']} of {counts['seen'] - counts['failed']}"
+              f"  (the rest need sizes by hand, or wait for estimates)")
     if unknown_styles:
         print("  Vega styles not in STYLE_MAP yet:", dict(unknown_styles))
     keys = ["seen", "new", "changed", "unchanged", "failed"]
@@ -225,28 +286,46 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     ap = argparse.ArgumentParser(prog="python -m scraper.vega")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("discover", help="find sofa pages in the sitemap")
+    d = sub.add_parser("discover", help="find a category's pages in the sitemap")
+    d.add_argument("--category", default=DEFAULT_CATEGORY, help="Vega folder name, e.g. armchairs")
+    cats = sub.add_parser("categories", help="list furniture categories in the sitemap")
+    cats.add_argument("--sample", action="store_true", help="also save one page per category")
     f = sub.add_parser("fetch", help="download sofa pages")
     f.add_argument("--limit", type=int, default=3, help="how many pages (0 = all)")
     f.add_argument("--refresh", action="store_true", help="download again even if saved")
-    sub.add_parser("import", help="read saved pages into the database")
+    f.add_argument("--category", default=DEFAULT_CATEGORY)
+    imp = sub.add_parser("import", help="read saved pages into the database")
+    imp.add_argument("--category", default=DEFAULT_CATEGORY)
+    pl = sub.add_parser("pipeline", help="discover + download + import + photos for one category")
+    pl.add_argument("--category", required=True)
     im = sub.add_parser("images", help="download product photos")
     im.add_argument("--limit", type=int, default=0, help="how many photos (0 = all)")
     args = ap.parse_args(argv)
 
     if args.cmd == "import":
         from sqlalchemy import create_engine
-        import_pages(create_engine(os.environ["DATABASE_URL"]))
+        import_pages(create_engine(os.environ["DATABASE_URL"]), category=args.category)
         return 0
     client = make_client()
     try:
-        if args.cmd == "images":
+        if args.cmd == "categories":
+            categories(client, args.sample)
+        elif args.cmd == "images":
             from sqlalchemy import create_engine
             download_images(create_engine(os.environ["DATABASE_URL"]), client, args.limit)
         elif args.cmd == "discover":
-            discover(client)
+            discover(client, args.category)
+        elif args.cmd == "pipeline":
+            from sqlalchemy import create_engine
+            eng = create_engine(os.environ["DATABASE_URL"])
+            if not discover(client, args.category):
+                return 1
+            fetch(client, 0, False, args.category)
+            import_pages(eng, category=args.category)
+            download_images(eng, client)
+            print("\nNext: python -m render.cli cutouts   (then check the contact sheet)")
         else:
-            fetch(client, args.limit, args.refresh)
+            fetch(client, args.limit, args.refresh, args.category)
     except StoreAskedUsToStop as exc:
         print(f"STOPPED: {exc}")
         return 2

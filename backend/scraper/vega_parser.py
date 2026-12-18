@@ -31,10 +31,18 @@ STYLE_MAP = {
     "Մոդեռն": "modern",
 }
 
-# The part of the address that tells us the category -> our categories.slug
+# The folder a product sits in tells us its category. Our slugs for the ones we know;
+# any other folder name is used as the slug as it is (e.g. "armchairs").
 CATEGORY_BY_SEGMENT = {
     "sofas": "sofa",
 }
+
+
+def category_from_url(url: str) -> str | None:
+    folders = urlsplit(url).path.strip("/").split("/")[:-1]
+    if not folders:
+        return None
+    return CATEGORY_BY_SEGMENT.get(folders[-1], folders[-1])
 
 # Armenian letters used in Vega's dimension labels, e.g. "ԼxԽxԲ (սմ)"
 DIM_LETTERS = {"Լ": "width_cm", "Խ": "depth_cm", "Բ": "height_cm"}
@@ -187,8 +195,7 @@ def parse_product_page(html: str, url: str) -> ParsedProduct:
         warnings.append(f"unknown Vega style '{style_raw}' (add it to STYLE_MAP)")
 
     page_url = block.get("url") or url
-    segments = urlsplit(page_url).path.strip("/").split("/")
-    category = next((CATEGORY_BY_SEGMENT[s] for s in segments if s in CATEGORY_BY_SEGMENT), None)
+    category = category_from_url(page_url)
 
     images, position = [], 0
     for img_url in block.get("image") or []:

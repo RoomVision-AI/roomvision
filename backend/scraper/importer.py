@@ -49,10 +49,25 @@ def category_ids(conn: Connection) -> dict[str, str]:
     return {slug: str(cid) for slug, cid in conn.execute(text("SELECT slug, id FROM categories"))}
 
 
+def ensure_category(conn: Connection, slug: str, categories: dict[str, str]) -> str:
+    """Create a furniture category the first time a store's folder is imported,
+    e.g. 'coffee-tables' -> 'Coffee tables', under the 'furniture' group."""
+    if slug in categories:
+        return categories[slug]
+    name = slug.replace("-", " ").replace("_", " ").strip().capitalize()
+    cid = conn.execute(text("""
+        INSERT INTO categories (slug, name, kind, parent_id)
+        VALUES (:s, :n, 'furniture', (SELECT id FROM categories WHERE slug = 'furniture'))
+        ON CONFLICT (slug) DO UPDATE SET slug = EXCLUDED.slug RETURNING id"""), {"s": slug, "n": name}).scalar_one()
+    categories[slug] = str(cid)
+    return categories[slug]
+
+
 def save_product(conn: Connection, retailer: str, run_id: str, p, categories: dict[str, str]) -> str:
     """Store one ParsedProduct. Returns 'new', 'changed' or 'unchanged'."""
-    if p.category_slug not in categories:
-        raise ValueError(f"category '{p.category_slug}' is not in the categories table (seed file)")
+    if not p.category_slug:
+        raise ValueError("the product's address has no category folder")
+    ensure_category(conn, p.category_slug, categories)
 
     before = conn.execute(text("""
         SELECT id, name, availability, width_cm, depth_cm, height_cm, is_active

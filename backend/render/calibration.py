@@ -56,8 +56,9 @@ class Calibration:
                 "reference_object": self.reference_object, "calibration_confidence": self.confidence}
 
 
-def load_room_photo(path: Path) -> RoomPhoto:
-    """Open a phone photo the right way up (iPhones store portrait photos rotated + a flag)."""
+def load_room_photo(path) -> RoomPhoto:
+    """Open a phone photo (a path or an open file) the right way up
+    (iPhones store portrait photos rotated, plus a flag saying so)."""
     with Image.open(path) as im:
         f35 = im.getexif().get_ifd(EXIF_IFD).get(EXIF_F35)
         upright = ImageOps.exif_transpose(im).convert("RGB")

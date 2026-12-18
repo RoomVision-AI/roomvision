@@ -135,3 +135,19 @@ def test_angle_at_the_limit_is_penalised():
     narrow = studio_photo(box=(330, 150, 570, 470))
     c = evaluate(narrow, "x", 0, (210, 100, 80), pitch_deg=15)
     assert any("limit" in p or "proportions" in p for p in c.problems)
+
+
+def test_paint_follows_the_wall_and_stops_at_a_picture():
+    from render.paint import apply_paint, wall_mask
+    img = np.full((400, 600, 3), (180, 190, 200), np.uint8)                # pale wall
+    img[300:] = (60, 80, 110)                                               # brown floor
+    cv2.rectangle(img, (250, 100), (350, 180), (40, 40, 40), -1)            # a dark picture
+    img[:300, :] = np.clip(img[:300, :].astype(int) + np.linspace(-25, 25, 600)[None, :, None].astype(int), 0, 255).astype(np.uint8)  # light falls off
+    m = wall_mask(img, 100, 150)
+    assert (m[50:280, 20:240] > 127).mean() > 0.95                          # wall around the tap
+    assert (m[50:280, 380:580] > 127).mean() > 0.9                          # same wall, other side, darker
+    assert (m[110:170, 260:340] > 127).mean() < 0.05                        # picture left alone
+    assert (m[320:, :] > 127).mean() < 0.01                                  # floor left alone
+    out = apply_paint(img, m, "#b9c7b0")
+    # the lighting gradient survives: right side stays brighter than left after painting
+    assert out[150, 560].astype(int).sum() > out[150, 40].astype(int).sum()

@@ -25,7 +25,7 @@ def engine():
     eng = create_engine(DB_URL)
     with eng.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
-        for n in ["0001_catalog", "0002_projects", "0003_plans", "0004_jobs"]:
+        for n in ["0001_catalog", "0002_projects", "0003_plans", "0004_jobs", "0005_paint", "0006_room_types"]:
             conn.exec_driver_sql((BACKEND / "migrations" / "sql" / f"{n}_up.sql").read_text(encoding="utf-8"))
         conn.exec_driver_sql((BACKEND / "seeds" / "catalog_seed.sql").read_text(encoding="utf-8"))
     yield eng
@@ -236,3 +236,24 @@ def test_catalog_cutouts_pick_full_photo_and_record_it(engine, store_pages, tmp_
     assert (tmp_path / "cutouts" / "vega" / "302901.png").exists()
     assert build_cutouts(engine, tmp_path, "Vega") == []       # second run: nothing to do
     assert len(build_cutouts(engine, tmp_path, "Vega", redo=True)) == 3
+
+
+def test_new_category_is_created_on_import(engine, tmp_path, monkeypatch):
+    """A page from another Vega folder (here: armchairs) creates its category under 'furniture'."""
+    from scraper import vega
+    from scraper.polite_http import cache_path_for
+    from scraper.vega_parser import parse_product_page
+    monkeypatch.setattr(vega, "CACHE_DIR", tmp_path)
+    html = (FIX / "alyaska.html").read_text(encoding="utf-8")
+    html = html.replace("/sofas/", "/armchairs/").replace('name="product_id" value="302901"', 'name="product_id" value="999001"')
+    url = parse_product_page(html, "x").url
+    assert "/armchairs/" in url
+    path = cache_path_for(tmp_path, url, "pages")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(html, encoding="utf-8")
+    (tmp_path / "urls_armchairs.txt").write_text(url, encoding="utf-8")
+    r = vega.import_pages(engine, category="armchairs")
+    assert r["new"] == 1 and r["status"] == "succeeded"
+    row = q(engine, """SELECT c.slug, c.name, c.kind, parent.slug FROM products p JOIN categories c ON c.id = p.category_id
+                       JOIN categories parent ON parent.id = c.parent_id WHERE p.external_id = '999001'""")[0]
+    assert tuple(row) == ("armchairs", "Armchairs", "furniture", "furniture")

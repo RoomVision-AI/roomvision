@@ -44,8 +44,10 @@ def category_from_url(url: str) -> str | None:
         return None
     return CATEGORY_BY_SEGMENT.get(folders[-1], folders[-1])
 
-# Armenian letters used in Vega's dimension labels, e.g. "ԼxԽxԲ (սմ)"
+# Armenian letters used in Vega's dimension labels. Sofas and poufs: "ԼxԽxԲ (սմ)" = length,
+# depth, height. Tables: "(ԵxԼxԲ)սմ" = length (Ե), width (Լ, here the depth), height.
 DIM_LETTERS = {"Լ": "width_cm", "Խ": "depth_cm", "Բ": "height_cm"}
+DIM_LETTERS_WITH_E = {"Ե": "width_cm", "Լ": "depth_cm", "Բ": "height_cm"}
 STYLE_LABEL = "Ոճը"
 
 
@@ -98,34 +100,47 @@ def _attributes(soup: BeautifulSoup) -> dict[str, str]:
     return attrs
 
 
-# Plausible outer sizes of a sofa, in cm. A reading outside these is treated as ambiguous.
+
+# Plausible outer sizes, in cm. A reading outside these is treated as ambiguous.
+# Sofas and armchairs keep the strict check (it catches '320×247×87/160', a 160 cm high sofa);
+# other furniture (poufs, tables, TV units, wardrobes) can be small or tall.
 SANE_CM = {"width_cm": (50, 500), "depth_cm": (40, 400), "height_cm": (40, 130)}
+SANE_CM_BY_CATEGORY = {"sofa": SANE_CM, "armchairs": SANE_CM}
+SANE_CM_OTHER = {"width_cm": (15, 600), "depth_cm": (15, 400), "height_cm": (10, 260)}
 
 
-def parse_dimensions(attrs: dict[str, str]) -> tuple[dict, str | None]:
-    """Find the row whose label has three dimension letters, e.g. 'Բազմոցի չափսերը ԼxԽxԲ (սմ)',
-    and read the outer size. Two-letter rows such as the sleeping area 'Քնատեղի չափսեր ԽxԼ (սմ)'
-    are ignored.
+def parse_dimensions(attrs: dict[str, str], category: str | None = "sofa") -> tuple[dict, str | None]:
+    """Find the row whose label has three dimension letters, e.g. 'Բազմոցի չափսերը ԼxԽxԲ (սմ)' or a
+    table's 'Չափսերը փակ վիճ. (ԵxԼxԲ)սմ', and read the outer size. Two-letter rows such as the
+    sleeping area 'Քնատեղի չափսեր ԽxԼ (սմ)' are ignored. Tables also have an 'open position' row
+    (բաց վիճ.); the closed one is used, and a row without numbers ('Չբացվող', not extendable) is skipped.
 
     Corner sofas give two values for one side, e.g. '282×210/105×84': we keep the larger one,
     because the renderer needs the outer box. If a reading is implausible (e.g. '320×247×87/160'
     would make the sofa 160 cm high), nothing is stored and the product is listed for a manual
-    check: a wrong size is worse than no size."""
+    check: a wrong size is worse than no size. Furniture sold as several modules
+    ('40x31x90/60x31x34') has no single box and is also left for a manual check."""
+    sane = SANE_CM_BY_CATEGORY.get(category or "", SANE_CM if category is None else SANE_CM_OTHER)
+    rows = []
     for label, value in attrs.items():
-        m = re.search(r"([ԼԽԲ])\s*[xх×]\s*([ԼԽԲ])\s*[xх×]\s*([ԼԽԲ])", label)
-        if not m or "սմ" not in label:
+        m = re.search(r"([ԵԼԽԲ])\s*[xх×]\s*([ԵԼԽԲ])\s*[xх×]\s*([ԵԼԽԲ])", label)
+        if m and "սմ" in label and re.search(r"\d", value):
+            rows.append((0 if "փակ" in label else 1, label, value, m.groups()))
+    for _, label, value, letters in sorted(rows, key=lambda r: r[0]):
+        names = DIM_LETTERS_WITH_E if "Ե" in letters else DIM_LETTERS
+        if len(set(letters)) != 3 or not all(l in names for l in letters):
             continue
         groups = [g for g in re.split(r"\s*[xXхХ×*]\s*", value.strip()) if g]
         if len(groups) != 3:
             return {}, f"dimension row '{value}' does not have 3 parts: check by hand"
         dims, corner = {}, False
-        for letter, group in zip(m.groups(), groups):
+        for letter, group in zip(letters, groups):
             numbers = [float(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", group)]
             if not numbers:
                 return {}, f"dimension row '{value}' has an empty part: check by hand"
             corner = corner or len(numbers) > 1
-            dims[DIM_LETTERS[letter]] = max(numbers)
-        for key, (low, high) in SANE_CM.items():
+            dims[names[letter]] = max(numbers)
+        for key, (low, high) in sane.items():
             if not low <= dims.get(key, low) <= high:
                 return {}, f"dimension row '{value}' is ambiguous ({key} would be {dims[key]:g}): check by hand"
         note = f"corner sofa: outer box taken from '{value}'" if corner else None
@@ -183,8 +198,10 @@ def parse_product_page(html: str, url: str) -> ParsedProduct:
     availability = {"https://schema.org/InStock": "in_stock",
                     "https://schema.org/OutOfStock": "out_of_stock"}.get(offers.get("availability"), "unknown")
 
+    page_url = block.get("url") or url
+    category = category_from_url(page_url)
     attrs = _attributes(soup)
-    dims, dim_note = parse_dimensions(attrs)
+    dims, dim_note = parse_dimensions(attrs, category)
     if dim_note:
         warnings.append(dim_note)
         if dims:                                   # corner sofa: keep the explanation with the data
@@ -193,9 +210,6 @@ def parse_product_page(html: str, url: str) -> ParsedProduct:
     style_code = STYLE_MAP.get(style_raw) if style_raw else None
     if style_raw and not style_code:
         warnings.append(f"unknown Vega style '{style_raw}' (add it to STYLE_MAP)")
-
-    page_url = block.get("url") or url
-    category = category_from_url(page_url)
 
     images, position = [], 0
     for img_url in block.get("image") or []:

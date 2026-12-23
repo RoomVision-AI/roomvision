@@ -151,3 +151,9 @@ def test_paint_follows_the_wall_and_stops_at_a_picture():
     out = apply_paint(img, m, "#b9c7b0")
     # the lighting gradient survives: right side stays brighter than left after painting
     assert out[150, 560].astype(int).sum() > out[150, 40].astype(int).sum()
+
+
+def test_tables_and_stools_are_allowed_a_see_through_outline():
+    from render.cutouts import min_solidity_for
+    assert min_solidity_for("coffee-tables") < 0.4 and min_solidity_for("stools-poufs") < 0.4 and min_solidity_for("tv-units") < 0.4
+    assert min_solidity_for("sofa") == 0.55 and min_solidity_for("armchairs") == 0.55 and min_solidity_for(None) == 0.55

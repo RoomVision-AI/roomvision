@@ -28,11 +28,13 @@ def camera_of(photo) -> RoomCamera:
     return RoomCamera(float(photo["horizon_y"]), float(photo["camera_height_m"]), float(photo["focal_px"]))
 
 
-def saved_pieces(conn, photo_id) -> list[Piece]:
+def saved_pieces(conn, photo_id, exclude_item: str | None = None) -> list[Piece]:
+    """Saved furniture in this photo; exclude_item leaves out the piece being moved or swapped."""
     rows = conn.execute(text("""
         SELECT pi.product_id, pi.placement FROM plan_items pi
         WHERE pi.target = 'furniture' AND pi.placement->>'photo_id' = :ph
-        ORDER BY (pi.placement->>'y')::float"""), {"ph": str(photo_id)}).all()
+          AND (CAST(:ex AS uuid) IS NULL OR pi.id <> CAST(:ex AS uuid))
+        ORDER BY (pi.placement->>'y')::float"""), {"ph": str(photo_id), "ex": exclude_item}).all()
     out = []
     for product_id, pl in rows:
         pl = pl if isinstance(pl, dict) else json.loads(pl)
@@ -41,7 +43,7 @@ def saved_pieces(conn, photo_id) -> list[Piece]:
 
 
 def compose(conn, data_dir: Path, photo, extra: Piece | None = None,
-            with_furniture: bool = True) -> tuple[np.ndarray, dict | None]:
+            with_furniture: bool = True, exclude_item: str | None = None) -> tuple[np.ndarray, dict | None]:
     """Returns (image, info about 'extra' or None). Raises like render_on_photo for 'extra'."""
     img = cv2.imread(str(data_dir / photo["storage_path"]))
     for mask_path, color in conn.execute(text(
@@ -54,7 +56,7 @@ def compose(conn, data_dir: Path, photo, extra: Piece | None = None,
         return img, None
 
     cam = camera_of(photo)
-    pieces = [(p, False) for p in saved_pieces(conn, photo["id"])]
+    pieces = [(p, False) for p in saved_pieces(conn, photo["id"], exclude_item)]
     if extra is not None:
         pieces.append((extra, True))
     pieces.sort(key=lambda t: t[0].y)                     # far (higher in the photo) first

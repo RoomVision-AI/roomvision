@@ -229,3 +229,95 @@ def test_room_setup_choices_and_categories(client, engine):
     assert client.post("/api/projects", headers=H, json={"name": "x", "style_code": "gothic"}).status_code == 422
     cats = client.get("/api/categories?room_type=living_room", headers=H).json()
     assert cats[0]["slug"] == "sofa" and cats[0]["products"] == 3 and cats[0]["suits_room"]
+
+
+def test_furnish_it_for_me(client, engine):
+    from sqlalchemy import text
+    # make one of the three test sofas an armchair, so the room has two categories to fill
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO categories (slug, name, kind) VALUES ('armchairs', 'Armchairs', 'furniture')
+                             ON CONFLICT (slug) DO NOTHING"""))
+        conn.execute(text("""UPDATE products SET category_id = (SELECT id FROM categories WHERE slug = 'armchairs')
+                             WHERE id = (SELECT id FROM products ORDER BY external_id LIMIT 1)"""))
+    p = client.post("/api/projects", headers=H, json={"name": "Living", "room_type": "living_room",
+                                                      "budget_amd": 2_000_000}).json()
+    ph = client.post(f"/api/projects/{p['id']}/photos", headers=H, files={"file": ("r.jpg", iphone_jpeg(), "image/jpeg")}).json()
+    r = client.post(f"/api/photos/{ph['id']}/furnish", headers=H, json={})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert [x["category"] for x in out["pieces"]] == ["sofa", "armchairs"]      # main piece first
+    assert out["set_amd"] <= 2_000_000 and out["total_amd"] == out["set_amd"]
+    for piece in out["pieces"]:
+        assert 0 < piece["x"] < 1200 and 450 < piece["y"] <= 900                  # on the floor, in the photo
+    items = client.get(f"/api/projects/{p['id']}/checklist", headers=H).json()
+    assert len(items["items"]) == 2
+    assert client.get(f"/api/photos/{ph['id']}/scene", headers=H).status_code == 200
+
+    # another set replaces the app's suggestion instead of adding to it
+    client.post(f"/api/photos/{ph['id']}/furnish", headers=H, json={"round": 3})
+    assert len(client.get(f"/api/projects/{p['id']}/checklist", headers=H).json()["items"]) == 2
+
+    # someone else's photo is not found; a tiny budget gives a clear message
+    assert client.post(f"/api/photos/{ph['id']}/furnish", headers=JURY, json={}).status_code == 404
+    small = client.post("/api/projects", headers=H, json={"name": "Small", "room_type": "living_room", "budget_amd": 1000}).json()
+    ph2 = client.post(f"/api/projects/{small['id']}/photos", headers=H, files={"file": ("r.jpg", iphone_jpeg(), "image/jpeg")}).json()
+    r = client.post(f"/api/photos/{ph2['id']}/furnish", headers=H, json={})
+    assert r.status_code == 422 and "budget" in r.json()["detail"]
+
+
+def test_move_and_swap_a_piece_the_app_placed(client, engine):
+    p = client.post("/api/projects", headers=H, json={"name": "Living", "room_type": "living_room", "budget_amd": 2_000_000}).json()
+    ph = client.post(f"/api/projects/{p['id']}/photos", headers=H, files={"file": ("r.jpg", iphone_jpeg(), "image/jpeg")}).json()
+    assert client.post(f"/api/photos/{ph['id']}/furnish", headers=H, json={}).status_code == 200
+    pieces = client.get(f"/api/photos/{ph['id']}/pieces", headers=H).json()
+    assert len(pieces) >= 1 and pieces[0]["product"]["size_cm"] and pieces[0]["item_id"]
+    piece = pieces[0]
+
+    # preview at a new spot, leaving the old copy out of the picture
+    r = client.post(f"/api/photos/{ph['id']}/preview", headers=H,
+                    json={"product_id": piece["product"]["id"], "x": 300, "y": 800, "flip": True, "exclude_item": piece["item_id"]})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+
+    # swap for another sofa and move it: the list price follows the new product
+    other = next(x for x in client.get("/api/products?category=sofa", headers=H).json() if x["id"] != piece["product"]["id"])
+    r = client.put(f"/api/plan-items/{piece['item_id']}/placement", headers=H,
+                   json={"product_id": other["id"], "x": 300, "y": 800, "flip": True})
+    assert r.status_code == 200
+    moved = {x["item_id"]: x for x in client.get(f"/api/photos/{ph['id']}/pieces", headers=H).json()}[piece["item_id"]]
+    assert moved["product"]["id"] == other["id"] and (moved["x"], moved["y"], moved["flip"]) == (300, 800, True)
+    lst = client.get(f"/api/projects/{p['id']}/checklist", headers=H).json()
+    assert other["price_amd"] in [i["price_when_added_amd"] for i in lst["items"]]
+
+    # a moved piece is the user's now: "another set" keeps it
+    client.post(f"/api/photos/{ph['id']}/furnish", headers=H, json={"round": 1})
+    assert piece["item_id"] in {x["item_id"] for x in client.get(f"/api/photos/{ph['id']}/pieces", headers=H).json()}
+
+    # someone else can neither see nor move it
+    assert client.get(f"/api/photos/{ph['id']}/pieces", headers=JURY).status_code == 404
+    assert client.put(f"/api/plan-items/{piece['item_id']}/placement", headers=JURY,
+                      json={"product_id": other["id"], "x": 1, "y": 800}).status_code == 404
+
+
+def test_snap_a_piece_finds_similar_products(client, engine):
+    from app import config
+    import cv2
+    from tests.test_render import studio_photo
+    ok, jpg = cv2.imencode(".jpg", studio_photo())
+    box = {"x0": "0.1", "y0": "0.2", "x1": "0.9", "y1": "0.85"}
+    r = client.post("/api/similar", headers=H, data=box, files={"file": ("me.jpg", jpg.tobytes(), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["method"] == "colour" and body["results"]
+    best = body["results"][0]
+    assert best["placeable"] and 0 <= best["alike_percent"] <= 100 and best["product_url"]
+    assert best["alike_percent"] >= 80                      # the catalogue's cutouts come from this very photo
+    # the user's photo is not kept; the product vectors are cached for next time
+    assert not (config.DATA_DIR / "uploads").exists() or not any((config.DATA_DIR / "uploads").iterdir())
+    assert (config.DATA_DIR / "similar" / "colour.npz").exists()
+    # a category narrows it; a tiny box is refused; a non-photo is refused; no code, no answer
+    assert client.post("/api/similar", headers=H, data={**box, "category": "no-such"},
+                       files={"file": ("me.jpg", jpg.tobytes(), "image/jpeg")}).json()["results"] == []
+    assert client.post("/api/similar", headers=H, data={"x0": "0.5", "x1": "0.505"},
+                       files={"file": ("me.jpg", jpg.tobytes(), "image/jpeg")}).status_code == 422
+    assert client.post("/api/similar", headers=H, files={"file": ("x.jpg", b"hello", "image/jpeg")}).status_code == 422
+    assert client.post("/api/similar", files={"file": ("me.jpg", jpg.tobytes(), "image/jpeg")}).status_code == 401

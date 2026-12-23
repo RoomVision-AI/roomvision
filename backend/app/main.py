@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 import cv2
 import numpy as np
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
@@ -27,7 +27,7 @@ from app.deps import User, current_user, engine
 from render.calibration import calibrate, load_room_photo
 from render.paint import wall_mask
 from render.placement import RoomCamera
-from render.scene import Piece, compose
+from render.scene import Piece, camera_of, compose
 from render.service import NotPlaceable
 
 app = FastAPI(title="RoomVision AI API", version="0.1.0")
@@ -327,6 +327,38 @@ async def upload_photo(project_id: str, file: UploadFile = File(...), user: User
     return {**_photo_json(row), "notes": cal.notes}
 
 
+@app.post("/api/similar")
+async def similar(file: UploadFile = File(...), x0: float = Form(0.0), y0: float = Form(0.0),
+                  x1: float = Form(1.0), y1: float = Form(1.0), category: str | None = Form(None),
+                  user: User = Depends(current_user)):
+    """Snap a piece you like: the most similar real products. The box (fractions of the photo)
+    says which piece; the photo is compared in memory and never saved."""
+    from app.similar import matcher, shown_percent
+    data = await file.read()
+    if len(data) > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(413, f"photo larger than {config.MAX_UPLOAD_MB} MB")
+    try:
+        bgr = load_room_photo(io.BytesIO(data)).bgr          # EXIF rotation applied
+    except Exception:
+        raise HTTPException(422, "this file is not a photo we can read (use JPEG or PNG)")
+    h, w = bgr.shape[:2]
+    bx0, bx1 = sorted((min(max(x0, 0.0), 1.0), min(max(x1, 0.0), 1.0)))
+    by0, by1 = sorted((min(max(y0, 0.0), 1.0), min(max(y1, 0.0), 1.0)))
+    crop = bgr[round(by0 * h):round(by1 * h), round(bx0 * w):round(bx1 * w)]
+    if crop.shape[0] < 16 or crop.shape[1] < 16:
+        raise HTTPException(422, "draw a bigger box around the piece")
+    with engine().connect() as conn:
+        method, top = matcher(config.DATA_DIR).find(conn, crop, category or None)
+        if not top:
+            return {"method": method, "results": []}
+        rows = conn.execute(text(PRODUCT_SQL + " WHERE p.id = ANY(CAST(:ids AS uuid[]))"),
+                            {"ids": [i for i, _ in top]}).mappings().all()
+    by_id = {str(r["id"]): r for r in rows}
+    return {"method": method,
+            "results": [{**_product_json(by_id[i]), "alike_percent": shown_percent(s, method)}
+                        for i, s in top if i in by_id]}
+
+
 @app.get("/api/photos/{photo_id}/image")
 def photo_image(photo_id: str, user: User = Depends(media_user)):
     with engine().connect() as conn:
@@ -374,6 +406,7 @@ class Placement(BaseModel):
     x: float
     y: float
     flip: bool = False
+    exclude_item: str | None = None     # when moving or swapping a saved piece: leave the old one out
 
 
 def _render(conn, ph, body: Placement):
@@ -382,7 +415,8 @@ def _render(conn, ph, body: Placement):
         piece = Piece(_valid_id(body.product_id), body.x, body.y, body.flip)
         from render.service import load_catalog_product
         item = load_catalog_product(conn, config.DATA_DIR, product_id=piece.product_id)
-        out, info = compose(conn, config.DATA_DIR, ph, extra=piece)
+        exclude = _valid_id(body.exclude_item) if body.exclude_item else None
+        out, info = compose(conn, config.DATA_DIR, ph, extra=piece, exclude_item=exclude)
     except LookupError:
         raise HTTPException(404, "product not found")
     except (NotPlaceable, ValueError) as exc:
@@ -494,6 +528,85 @@ def save_render(photo_id: str, body: Placement, user: User = Depends(current_use
             "plan_item_id": str(item_id), **info}
 
 
+# ----------------------------------------------------------------------------- furnish it for me
+
+APP_REASON = "chosen by the app"
+
+
+class FurnishRequest(BaseModel):
+    round: int = Field(0, ge=0, le=1000)     # 0 = the best set; 1, 2, ... = other good sets ("Try another set")
+    avoid: list[str] = Field(default_factory=list, max_length=500)   # products already suggested in this room
+
+
+@app.post("/api/photos/{photo_id}/furnish")
+def furnish(photo_id: str, body: FurnishRequest, user: User = Depends(current_user)):
+    """One tap: choose a set for this room (type, style, budget left) and place it in the photo.
+    Pieces the user placed stay; the app's previous suggestion is replaced."""
+    from app import planner
+    with engine().begin() as conn:
+        ph = _own_photo(conn, _valid_id(photo_id), user)
+        room = conn.execute(text("""
+            SELECT r.room_type, r.length_cm, r.width_cm, p.style_code, p.budget_amd
+            FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = :r"""),
+            {"r": ph["room_id"]}).mappings().first()
+        plan_id = conn.execute(text("""
+            INSERT INTO plans (project_id, room_id, version, created_by, budget_amd)
+            VALUES (:p, :r, 1, 'user', :b)
+            ON CONFLICT (room_id, version) DO UPDATE SET budget_amd = EXCLUDED.budget_amd
+            RETURNING id"""), {"p": ph["project_id"], "r": ph["room_id"], "b": room["budget_amd"]}).scalar_one()
+        previous = conn.execute(text(
+            "DELETE FROM plan_items WHERE plan_id = :p AND reason = :why AND NOT is_purchased RETURNING product_id"),
+            {"p": plan_id, "why": APP_REASON}).scalars().all()
+        avoid = frozenset([str(x) for x in previous] + body.avoid) if body.round else frozenset()
+        kept = conn.execute(text("""
+            SELECT c.slug, COALESCE(sum(pi.line_total_amd), 0) AS spent
+            FROM plan_items pi JOIN products pr ON pr.id = pi.product_id JOIN categories c ON c.id = pr.category_id
+            WHERE pi.plan_id = :p GROUP BY c.slug"""), {"p": plan_id}).all()
+        have = {slug for slug, _ in kept}
+        spent = sum(int(v) for _, v in kept)
+        budget_left = None if room["budget_amd"] is None else int(room["budget_amd"]) - spent
+
+        rows = conn.execute(text(PRODUCT_SQL + """
+            WHERE p.is_active AND c.kind = 'furniture' AND img.cutout_path IS NOT NULL
+              AND p.width_cm IS NOT NULL AND p.depth_cm IS NOT NULL AND p.height_cm IS NOT NULL
+              AND cp.price_amd IS NOT NULL""")).mappings().all()
+        long_wall = max(room["length_cm"] or 0, room["width_cm"] or 0) or None
+        by_cat: dict[str, list] = {}
+        for r in rows:
+            c = planner.Candidate(str(r["id"]), r["name"], r["category"], int(r["price_amd"]),
+                                  float(r["width_cm"]) / 100, float(r["depth_cm"]) / 100, float(r["height_cm"]) / 100,
+                                  float(r["camera_yaw_deg"]) if r["camera_yaw_deg"] is not None else 20.0,
+                                  tuple(r["styles"] or ()))
+            if planner.fits_room(c, float(long_wall) if long_wall else None):
+                by_cat.setdefault(r["category"], []).append(c)
+        order = sorted((s for s in by_cat if s not in have and room_relevance(room["room_type"], s) < 100),
+                       key=lambda s: (room_relevance(room["room_type"], s), -len(by_cat[s])))
+        if not order:
+            raise HTTPException(422, "nothing left to add for this room: every suitable category is already in it")
+        picks = planner.choose([by_cat[s] for s in order], budget_left, room["style_code"], body.round, avoid)
+        if not picks:
+            raise HTTPException(422, "nothing fits in the budget that is left")
+        spots = planner.layout(camera_of(ph), int(ph["width_px"]), int(ph["height_px"]), picks, variant=body.round)
+        placed = []
+        for pick, x, y, flip in spots:
+            c = pick.candidate
+            price_id = conn.execute(text("SELECT price_id FROM product_current_price WHERE product_id = :p"),
+                                    {"p": c.product_id}).scalar_one()
+            conn.execute(text("""
+                INSERT INTO plan_items (plan_id, product_id, price_id, target, quantity, unit_price_amd,
+                                        line_total_amd, placement, reason)
+                VALUES (:plan, :prod, :price, 'furniture', 1, :up, :up, CAST(:pl AS jsonb), :why)"""),
+                {"plan": plan_id, "prod": c.product_id, "price": price_id, "up": c.price_amd, "why": APP_REASON,
+                 "pl": json.dumps({"x": x, "y": y, "flip": flip, "photo_id": str(ph["id"])})})
+            placed.append({"product_id": c.product_id, "name": c.name, "category": c.category,
+                           "price_amd": c.price_amd, "width_cm": round(c.width_m * 100), "x": x, "y": y})
+        total = conn.execute(text("""UPDATE plans SET total_amd = (SELECT COALESCE(sum(line_total_amd), 0)
+                                     FROM plan_items WHERE plan_id = :p) WHERE id = :p RETURNING total_amd"""),
+                             {"p": plan_id}).scalar_one()
+    return {"pieces": placed, "set_amd": sum(p["price_amd"] for p in placed), "total_amd": int(total),
+            "budget_amd": room["budget_amd"], "round": body.round}
+
+
 @app.get("/api/renders/{render_id}/image")
 def render_image(render_id: str, user: User = Depends(media_user)):
     with engine().connect() as conn:
@@ -553,6 +666,50 @@ def _own_item(conn, item_id: str, user: User):
     if ok is None:
         raise HTTPException(404, "item not found")
     return ok
+
+
+@app.get("/api/photos/{photo_id}/pieces")
+def photo_pieces(photo_id: str, user: User = Depends(current_user)):
+    """The furniture saved in this photo, with where it stands, so the app can let you tap one."""
+    with engine().connect() as conn:
+        ph = _own_photo(conn, _valid_id(photo_id), user)
+        rows = conn.execute(text(PRODUCT_SQL.replace("SELECT p.id,", "SELECT pi.id AS item_id, pi.placement, p.id,", 1)
+                                 .replace("FROM products p", "FROM plan_items pi JOIN products p ON p.id = pi.product_id", 1) + """
+            WHERE pi.target = 'furniture' AND pi.placement->>'photo_id' = :ph"""), {"ph": str(ph["id"])}).mappings().all()
+    out = []
+    for r in rows:
+        pl = r["placement"] if isinstance(r["placement"], dict) else json.loads(r["placement"])
+        out.append({"item_id": str(r["item_id"]), "x": float(pl["x"]), "y": float(pl["y"]), "flip": bool(pl.get("flip")),
+                    "product": _product_json(r)})
+    return out
+
+
+class PieceUpdate(BaseModel):
+    product_id: str
+    x: float
+    y: float
+    flip: bool = False
+
+
+@app.put("/api/plan-items/{item_id}/placement")
+def move_piece(item_id: str, body: PieceUpdate, user: User = Depends(current_user)):
+    """Move, flip or swap a saved piece. A swap takes the new product's current price."""
+    with engine().begin() as conn:
+        it = _own_item(conn, item_id, user)
+        row = conn.execute(text("SELECT placement FROM plan_items WHERE id = :id"), {"id": it["id"]}).scalar_one()
+        pl = row if isinstance(row, dict) else json.loads(row)
+        price = conn.execute(text("SELECT price_id, price_amd FROM product_current_price WHERE product_id = CAST(:p AS uuid)"),
+                             {"p": _valid_id(body.product_id)}).mappings().first()
+        if price is None:
+            raise HTTPException(422, "this product has no price")
+        conn.execute(text("""
+            UPDATE plan_items SET product_id = CAST(:prod AS uuid), price_id = :price, unit_price_amd = :up,
+                   line_total_amd = :up * quantity, placement = CAST(:pl AS jsonb), reason = 'placed by the user'
+            WHERE id = :id"""), {"prod": body.product_id, "price": price["price_id"], "up": price["price_amd"], "id": it["id"],
+                                 "pl": json.dumps({"x": body.x, "y": body.y, "flip": body.flip, "photo_id": pl.get("photo_id")})})
+        conn.execute(text("UPDATE plans SET total_amd = (SELECT COALESCE(sum(line_total_amd), 0) FROM plan_items "
+                          "WHERE plan_id = :p) WHERE id = :p"), {"p": it["plan_id"]})
+    return {"item_id": item_id, "product_id": body.product_id, "x": body.x, "y": body.y, "flip": body.flip}
 
 
 @app.patch("/api/plan-items/{item_id}")

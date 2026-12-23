@@ -70,7 +70,7 @@ def estimate_yaw(aspect: float, w: float, d: float, h: float,
 
 def evaluate(img_bgr: np.ndarray, image_id: str, position: int,
              dims_cm: tuple[float, float, float] | None,
-             pitch_deg: float = DEFAULT_PITCH_DEG) -> Candidate:
+             pitch_deg: float = DEFAULT_PITCH_DEG, min_solidity: float = 0.55) -> Candidate:
     img = shrink(img_bgr)
     fg = cutout_mask(img)
     if not fg.any():
@@ -91,7 +91,7 @@ def evaluate(img_bgr: np.ndarray, image_id: str, position: int,
     contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     hull_area = cv2.contourArea(cv2.convexHull(max(contours, key=cv2.contourArea)))
     solidity = fg.sum() / hull_area if hull_area else 0
-    if solidity < 0.55:
+    if solidity < min_solidity:
         score -= 0.5
         problems.append(f"ragged outline (solidity {solidity:.2f})")
 
@@ -126,6 +126,15 @@ def choose_best(candidates: list[Candidate]) -> Candidate | None:
     return max(usable, key=lambda c: c.score) if usable else None
 
 
+# Tables, stools and open shelving are a top plus thin legs or frames: their outline is
+# naturally far from solid, so the "ragged outline" check is much looser for them.
+OPEN_FRAME_WORDS = ("table", "stool", "tv", "shelf", "shelving", "console", "desk", "rack", "bar-chair")
+
+
+def min_solidity_for(category: str | None) -> float:
+    return 0.25 if category and any(w in category for w in OPEN_FRAME_WORDS) else 0.55
+
+
 def build_cutouts(engine, data_dir: Path, retailer: str, redo: bool = False,
                   only_sku: str | None = None) -> list[dict]:
     """For each active product of the store: evaluate its white-background photos, save the
@@ -133,12 +142,13 @@ def build_cutouts(engine, data_dir: Path, retailer: str, redo: bool = False,
     from sqlalchemy import text
     with engine.connect() as conn:
         rows = conn.execute(text("""
-            SELECT p.id, p.external_id, p.name, p.width_cm, p.depth_cm, p.height_cm,
+            SELECT p.id, p.external_id, p.name, p.width_cm, p.depth_cm, p.height_cm, c.slug AS category,
                    i.id AS image_id, i.position, i.storage_path,
                    EXISTS (SELECT 1 FROM product_images x
                            WHERE x.product_id = p.id AND x.cutout_path IS NOT NULL) AS has_cutout
             FROM products p
             JOIN retailers r ON r.id = p.retailer_id
+            JOIN categories c ON c.id = p.category_id
             JOIN product_images i ON i.product_id = p.id
             WHERE r.name = :r AND p.is_active AND i.view_type = 'product_white_bg'
               AND i.storage_path IS NOT NULL AND (CAST(:sku AS text) IS NULL OR p.external_id = :sku)
@@ -163,7 +173,8 @@ def build_cutouts(engine, data_dir: Path, retailer: str, redo: bool = False,
             if img is None:
                 continue
             cands.append(evaluate(img, str(r["image_id"]), r["position"], dims,
-                                  STORE_PITCH_DEG.get(retailer.lower(), DEFAULT_PITCH_DEG)))
+                                  STORE_PITCH_DEG.get(retailer.lower(), DEFAULT_PITCH_DEG),
+                                  min_solidity=min_solidity_for(first["category"])))
         best = choose_best(cands)
         result = {"external_id": first["external_id"], "name": first["name"], "dims": dims,
                   "candidates": len(cands), "score": None, "yaw_deg": None, "problems": "",

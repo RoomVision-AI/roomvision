@@ -92,4 +92,25 @@ def test_corner_sofa_is_noted():
 ])
 def test_ambiguous_dimensions_are_not_guessed(value):
     dims, note = parse_dimensions({LABEL: value})
+    assert dims == {} and ("check by hand" in note or note == "no dimension row found")
+
+
+def test_coffee_table_closed_size_with_e_letter():
+    # real rows from coffee table 208694: length Ե, width Լ, height Բ; the open row is "not extendable"
+    attrs = {"Չափսերը փակ վիճ. (ԵxԼxԲ)սմ": "125x70x53", "Չափսերը բաց վիճ. (ԵxԼxԲ)սմ": "Չբացվող"}
+    assert parse_dimensions(attrs, "coffee-tables") == ({"width_cm": 125.0, "depth_cm": 70.0, "height_cm": 53.0}, None)
+    # an extendable table: the closed size is used, not the open one
+    attrs = {"Չափսերը բաց վիճ. (ԵxԼxԲ)սմ": "180x80x75", "Չափսերը փակ վիճ. (ԵxԼxԲ)սմ": "120x80x75"}
+    assert parse_dimensions(attrs, "dining-tables")[0]["width_cm"] == 120.0
+
+
+def test_small_pouf_is_fine_but_a_tiny_sofa_is_not():
+    # real row from pouf 160968
+    assert parse_dimensions({"Արտաքին չափսեր ԼxԽxԲ (սմ)": "28x28x33"}, "stools-poufs")[0] == {"width_cm": 28.0, "depth_cm": 28.0, "height_cm": 33.0}
+    assert parse_dimensions({LABEL: "28x28x33"}, "sofa")[0] == {}
+
+
+def test_furniture_in_several_modules_is_left_for_a_person():
+    # real row from TV unit 311262: two boxes, no single outer size
+    dims, note = parse_dimensions({"Արտաքին չափսեր ԼxԽxԲ (սմ)": "40x31x90/60x31x34"}, "tv-units")
     assert dims == {} and "check by hand" in note

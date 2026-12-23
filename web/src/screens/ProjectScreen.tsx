@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useState } from 'react'
-import { amd, api, label, type Options, type Project } from '../api'
-import { IconPlus } from '../components/icons'
+import { api, type Product, type Project } from '../api'
+import { IconBack, IconBag, IconCamera, IconGallery, IconPlus } from '../components/icons'
+import type { QuickAction } from './Home'
 import RoomView from './RoomView'
 import ChecklistView from './ChecklistView'
 
-export default function ProjectScreen({ projectId, options }: { projectId: string; options?: Options }) {
+export default function ProjectScreen({ projectId, action, tryOn, onBack }: { projectId: string; action?: QuickAction; tryOn?: { product: Product; all: Product[] }; onBack: () => void }) {
   const [project, setProject] = useState<Project | null>(null)
-  const [tab, setTab] = useState<'room' | 'list'>('room')
-  const [photoIdx, setPhotoIdx] = useState(0)
+  const [showList, setShowList] = useState(action === 'list')
+  const [photoIdx, setPhotoIdx] = useState(-1)
+  const [count, setCount] = useState(0)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
 
-  const reload = useCallback(() => api.project(projectId).then(setProject).catch(e => setError(e.message)), [projectId])
+  const reload = useCallback(() => {
+    api.project(projectId).then(p => { setProject(p); setPhotoIdx(i => (i < 0 ? p.photos.length - 1 : i)) }).catch(e => setError(e.message))
+    api.checklist(projectId).then(c => setCount(c.items.length)).catch(() => {})
+  }, [projectId])
   useEffect(() => { reload() }, [reload])
 
   async function upload(file: File | undefined) {
@@ -20,53 +25,41 @@ export default function ProjectScreen({ projectId, options }: { projectId: strin
     try {
       await api.uploadPhoto(projectId, file)
       const p = await api.project(projectId)
-      setProject(p); setPhotoIdx(p.photos.length - 1); setTab('room')
+      setProject(p); setPhotoIdx(p.photos.length - 1); setShowList(false)
     } catch (e) { setError((e as Error).message) }
     finally { setUploading(false) }
   }
+  const input = (camera: boolean) => <input type="file" accept="image/*" hidden disabled={uploading} {...(camera ? { capture: 'environment' as const } : {})} onChange={e => upload(e.target.files?.[0])} />
 
-  if (!project) return <main className="page">{error ? <p className="error">{error}</p> : <p className="mist">Loading</p>}</main>
-  const photo = project.photos[photoIdx]
-  const roomLabel = label(options?.room_types, project.room_type)
-  const facts = [roomLabel !== project.name ? roomLabel : '', label(options?.styles, project.style_code),
-                 project.room_size_cm ? `${project.room_size_cm.length / 100} × ${project.room_size_cm.width / 100} m` : '',
-                 project.budget_amd ? `Budget ${amd(project.budget_amd)}` : ''].filter(Boolean)
-  const addPhoto = (text: string, cls: string) => (
-    <label className={`button ${cls}`}>
-      {cls.includes('primary') ? null : <IconPlus />}{uploading ? 'Uploading' : text}
-      <input type="file" accept="image/*" hidden disabled={uploading} onChange={e => upload(e.target.files?.[0])} />
-    </label>
-  )
-
+  const photo = project?.photos[photoIdx]
   return (
     <main>
-      <div className="project-head">
-        <h2 className="page-title">{project.name}</h2>
-        <div className="facts">{facts.map(f => <span key={f}>{f}</span>)}</div>
-        <div className="tabs" role="tablist">
-          <button role="tab" aria-selected={tab === 'room'} className={tab === 'room' ? 'on' : ''} onClick={() => setTab('room')}>Room</button>
-          <button role="tab" aria-selected={tab === 'list'} className={tab === 'list' ? 'on' : ''} onClick={() => setTab('list')}>To buy</button>
-          <span className="tabs-spacer" />
-          {photo && project.photos.length > 1 && project.photos.map((p, i) => (
-            <button key={p.id} className={`photo-dot ${i === photoIdx ? 'on' : ''}`} onClick={() => { setPhotoIdx(i); setTab('room') }}
-                    aria-label={`Photo ${i + 1}`}>{i + 1}</button>
-          ))}
-          {photo && addPhoto('Photo', 'ghost small')}
-        </div>
+      <div className="room-top">
+        <button className="circle" onClick={() => (showList ? setShowList(false) : onBack())} aria-label="Back"><IconBack /></button>
+        <h1>{showList ? 'Shopping list' : project?.name ?? ''}</h1>
+        {showList
+          ? <label className="circle button" aria-label="Add a photo" style={{ visibility: 'hidden' }} />
+          : <button className="circle bag" onClick={() => setShowList(true)} aria-label={`Shopping list, ${count} items`}><IconBag />{count > 0 && <span className="count">{count}</span>}</button>}
       </div>
-
-      {tab === 'room' && (photo
-        ? <RoomView key={photo.id} projectId={projectId} roomType={project.room_type} styleCode={project.style_code}
-                    budget={project.budget_amd} photo={photo} onSaved={reload}
-                    onPhotoChange={p => setProject({ ...project, photos: project.photos.map(x => x.id === p.id ? p : x) })} />
-        : <div className="empty">
-            <h3 className="serif">Now, a photo of the room</h3>
-            <p className="mist">Stand in a corner and hold the phone level at chest height. Get the floor in, and a door if you can: we measure with it.</p>
-            {addPhoto('Take or choose a photo', 'primary wide')}
-          </div>)}
+      {!project && !error && <p className="mist pad">Loading…</p>}
       {error && <p className="error pad">{error}</p>}
 
-      {tab === 'list' && <ChecklistView projectId={projectId} />}
+      {project && !showList && (photo
+        ? <RoomView key={photo.id} projectId={projectId} roomType={project.room_type} styleCode={project.style_code}
+                    budget={project.budget_amd} roomSize={project.room_size_cm} photo={photo} action={action} tryOn={tryOn} onSaved={reload}
+                    photoCount={project.photos.length} onNextPhoto={() => setPhotoIdx((photoIdx + 1) % project.photos.length)}
+                    addPhoto={<label className="button small" style={{ minHeight: 36, padding: '6px 12px', fontSize: 13.5 }}><IconPlus /> Photo{input(false)}</label>}
+                    onPhotoChange={p => setProject({ ...project, photos: project.photos.map(x => x.id === p.id ? p : x) })} />
+        : <div style={{ padding: '8px 16px' }}>
+            <h2 className="flow-title" style={{ marginTop: 6 }}>Add your room photo</h2>
+            <div className="upload-cards">
+              <label className="upload-card"><span className="badge"><IconGallery /></span><span className="dashed"><IconPlus /> {uploading ? 'Uploading…' : 'Gallery'}</span>{input(false)}</label>
+              <label className="upload-card"><span className="badge"><IconCamera /></span><span className="dashed"><IconPlus /> Camera</span>{input(true)}</label>
+            </div>
+            <div className="photo-tips"><span>Hold the phone level</span><span>Show the floor</span><span>A door helps</span></div>
+          </div>)}
+
+      {project && showList && <ChecklistView projectId={projectId} onChange={reload} />}
     </main>
   )
 }

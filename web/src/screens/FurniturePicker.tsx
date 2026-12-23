@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react'
-import { amd, api, media, shortName, type Category, type Product } from '../api'
+import { amd, api, fitLine, media, shortName, type Category, type Product } from '../api'
+import { IconClose } from '../components/icons'
 
 const PRICES = [0, 200000, 300000, 500000, 1000000]
 
-export default function FurniturePicker({ roomType, styleCode, onPick, onClose }: {
-  roomType: string | null; styleCode: string | null
+export default function FurniturePicker({ roomType, styleCode, roomSize, onPick, onClose }: {
+  roomType: string | null; styleCode: string | null; roomSize?: { length: number; width: number } | null
   onPick: (p: Product, list: Product[]) => void; onClose: () => void
 }) {
   const [cats, setCats] = useState<Category[] | null>(null)
   const [cat, setCat] = useState<string | null>(null)
   const [items, setItems] = useState<Product[] | null>(null)
-  const [q, setQ] = useState('')
   const [maxPrice, setMaxPrice] = useState(0)
   const [error, setError] = useState('')
 
@@ -20,11 +20,8 @@ export default function FurniturePicker({ roomType, styleCode, onPick, onClose }
   useEffect(() => {
     if (!cat) return
     setItems(null)
-    const t = setTimeout(() => {
-      api.products({ category: cat, q: q.trim() || undefined, max_price: maxPrice || undefined }).then(setItems).catch(e => setError(e.message))
-    }, 200)
-    return () => clearTimeout(t)
-  }, [cat, q, maxPrice])
+    api.products({ category: cat, max_price: maxPrice || undefined }).then(setItems).catch(e => setError(e.message))
+  }, [cat, maxPrice])
 
   // the tag only helps when it singles some products out (Vega calls almost everything "modern")
   const matching = styleCode && items ? items.filter(p => p.styles.includes(styleCode)).length : 0
@@ -35,38 +32,42 @@ export default function FurniturePicker({ roomType, styleCode, onPick, onClose }
       <div className="sheet" role="dialog" aria-label="Choose furniture" onClick={e => e.stopPropagation()}>
         <div className="grabber" />
         <div className="sheet-head">
-          <h2 className="serif">Choose furniture</h2>
-          <button className="ghost small" onClick={onClose}>Close</button>
+          <span />
+          <h2>Choose furniture</h2>
+          <button className="circle" onClick={onClose} aria-label="Close"><IconClose /></button>
         </div>
-        <div className="cat-row" role="tablist">
+        <div className="tabs-u" role="tablist">
           {cats?.map(c => (
-            <button key={c.slug} role="tab" aria-selected={cat === c.slug} className={`cat ${cat === c.slug ? 'on' : ''}`} onClick={() => setCat(c.slug)}>
-              {c.name}<span className="count">{c.products}</span>
+            <button key={c.slug} role="tab" aria-selected={cat === c.slug} className={cat === c.slug ? 'on' : ''} onClick={() => setCat(c.slug)}>
+              {c.name} <span className="count">{c.products}</span>
             </button>
           ))}
         </div>
-        <div className="search-row">
-          <input placeholder="Search" value={q} onChange={e => setQ(e.target.value)} aria-label="Search by name" />
-          <select value={maxPrice} onChange={e => setMaxPrice(Number(e.target.value))} aria-label="Highest price">
-            {PRICES.map(p => <option key={p} value={p}>{p ? `≤ ${amd(p)}` : 'Any price'}</option>)}
-          </select>
+        <div className="price-row" role="radiogroup" aria-label="Highest price">
+          {PRICES.map(p => (
+            <button key={p} role="radio" aria-checked={maxPrice === p} className={`chip ${maxPrice === p ? 'on' : ''}`} style={{ flex: '0 0 auto', minHeight: 38 }} onClick={() => setMaxPrice(p)}>
+              {p ? `Up to ${amd(p)}` : 'Any price'}
+            </button>
+          ))}
         </div>
         {error && <p className="error">{error}</p>}
-        {(cats === null || (cat && items === null)) && !error && <p className="mist">Loading</p>}
-        {cats?.length === 0 && <p className="mist">No furniture yet. Import a category first.</p>}
-        {items?.length === 0 && <p className="mist">Nothing at this price. Try a higher one.</p>}
+        {(cats === null || (cat && items === null)) && !error && <p className="mist" style={{ marginTop: 14 }}>Loading…</p>}
+        {cats?.length === 0 && <p className="mist" style={{ marginTop: 14 }}>No furniture yet.</p>}
+        {items?.length === 0 && <p className="mist" style={{ marginTop: 14 }}>Nothing at this price.</p>}
         <div className="catalog">
-          {items?.map(p => (
-            <button key={p.id} className="product" onClick={() => onPick(p, items)}>
-              <div className="product-photo">{p.cutout_url && <img src={media(p.cutout_url)} alt="" loading="lazy" />}</div>
-              <span className="product-name">{shortName(p.name)}</span>
-              <span className="product-meta">
-                <span className="price">{amd(p.price_amd)}</span>
-                {p.size_cm && <span className="mist">{p.size_cm.width} cm</span>}
-              </span>
-              {styleTagHelps && p.styles.includes(styleCode!) && <span className="tag">Your style</span>}
-            </button>
-          ))}
+          {items?.map(p => {
+            const tooWide = p.size_cm && fitLine(p.size_cm.width, roomSize ?? null)?.ok === false
+            return (
+              <button key={p.id} className="product" onClick={() => onPick(p, items)}>
+                <div className="product-photo">{p.cutout_url && <img src={media(p.cutout_url)} alt="" loading="lazy" />}</div>
+                <span className="p-name">{shortName(p.name)}</span>
+                <span className="p-store">{p.store}{p.size_cm ? ` · ${p.size_cm.width} cm` : ''}</span>
+                <span className="p-price">{amd(p.price_amd)}</span>
+                {styleTagHelps && p.styles.includes(styleCode!) && <span className="tag">Your style</span>}
+                {tooWide && <span className="tag no">Too wide</span>}
+              </button>
+            )
+          })}
         </div>
       </div>
     </div>

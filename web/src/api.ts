@@ -44,7 +44,7 @@ export const media = (url: string) => `${BASE}${url}${url.includes('?') ? '&' : 
 
 export interface Product {
   id: string; external_id: string; name: string; brand: string | null; store: string
-  product_url: string; availability: string; styles: string[]
+  product_url: string; availability: string; styles: string[]; category: string
   size_cm: { width: number; depth: number; height: number } | null
   size_is_estimate: boolean; cutout_url: string | null; placeable: boolean; photo_yaw_deg: number
   price_amd: number | null; regular_price_amd: number | null; promo_until: string | null
@@ -65,6 +65,7 @@ export interface ChecklistItem {
   price_is_stale: boolean; price_changed: boolean; is_purchased: boolean
 }
 export interface Checklist { items: ChecklistItem[]; total_amd: number; still_to_buy_amd: number; budget_amd: number | null; over_budget_amd: number | null }
+export interface SimilarProduct extends Product { alike_percent: number }
 export interface ProductFilters { q?: string; max_price?: number; max_width_cm?: number; category?: string }
 export interface Choice { code: string; label: string; description?: string }
 export interface Options { room_types: Choice[]; styles: Choice[] }
@@ -72,6 +73,22 @@ export interface Category { slug: string; name: string; products: number; suits_
 export interface NewRoom {
   name: string; room_type: string; style_code: string | null; budget_amd: number | null
   length_cm: number | null; width_cm: number | null; height_cm: number | null
+}
+
+export interface PlacedPiece { item_id: string; x: number; y: number; flip: boolean; product: Product }
+
+export interface FurnishResult {
+  pieces: { product_id: string; name: string; category: string; price_amd: number; width_cm: number; x: number; y: number }[]
+  set_amd: number; total_amd: number; budget_amd: number | null; round: number
+}
+
+/** "Will it fit?" in one line, from the room size given in setup (null when the size is unknown). */
+export function fitLine(widthCm: number, room: { length: number; width: number } | null): { ok: boolean; text: string } | null {
+  if (!room) return null
+  const wall = Math.max(room.length, room.width)
+  const left = (wall - widthCm) / 100
+  if (left < 0.3) return { ok: false, text: `too wide for your ${(wall / 100).toFixed(1)} m wall` }
+  return { ok: true, text: `fits, ${left.toFixed(1)} m left on the ${(wall / 100).toFixed(1)} m wall` }
 }
 
 export const api = {
@@ -90,6 +107,13 @@ export const api = {
   categories: (roomType?: string | null) => request<Category[]>(`/api/categories${roomType ? `?room_type=${roomType}` : ''}`),
   createProject: (room: NewRoom) => request<{ id: string }>('/api/projects', { method: 'POST', body: JSON.stringify(room) }),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
+  similar: (file: File, box: { x0: number; y0: number; x1: number; y1: number }, category: string | null) => {
+    const form = new FormData()
+    form.append('file', file)
+    for (const [k, v] of Object.entries(box)) form.append(k, v.toFixed(4))
+    if (category) form.append('category', category)
+    return request<{ method: 'ai' | 'colour'; results: SimilarProduct[] }>('/api/similar', { method: 'POST', body: form })
+  },
   uploadPhoto: (projectId: string, file: File) => {
     const form = new FormData()
     form.append('file', file)
@@ -100,11 +124,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ door_top_y: top, door_bottom_y: bottom, door_height_cm: heightCm, door_confirmed: true }),
     }),
-  preview: async (photoId: string, productId: string, x: number, y: number, flip: boolean) => {
+  preview: async (photoId: string, productId: string, x: number, y: number, flip: boolean, excludeItem?: string) => {
     const res = await fetch(`${BASE}/api/photos/${photoId}/preview`, {
       method: 'POST',
       headers: { 'X-Access-Code': code, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ product_id: productId, x, y, flip }),
+      body: JSON.stringify({ product_id: productId, x, y, flip, exclude_item: excludeItem ?? null }),
     })
     if (!res.ok) {
       let message = 'Could not place it there'
@@ -114,6 +138,8 @@ export const api = {
     const info = JSON.parse(res.headers.get('X-Render-Info') ?? '{}') as RenderInfo
     return { url: URL.createObjectURL(await res.blob()), info }
   },
+  furnish: (photoId: string, round: number, avoid: string[] = []) =>
+    request<FurnishResult>(`/api/photos/${photoId}/furnish`, { method: 'POST', body: JSON.stringify({ round, avoid }) }),
   saveRender: (photoId: string, productId: string, x: number, y: number, flip: boolean) =>
     request<{ render_id: string; image_url: string }>(`/api/photos/${photoId}/renders`, {
       method: 'POST', body: JSON.stringify({ product_id: productId, x, y, flip }),
@@ -127,12 +153,20 @@ export const api = {
   checklist: (projectId: string) => request<Checklist>(`/api/projects/${projectId}/checklist`),
   setPurchased: (itemId: string, is_purchased: boolean) =>
     request(`/api/plan-items/${itemId}`, { method: 'PATCH', body: JSON.stringify({ is_purchased }) }),
+  pieces: (photoId: string) => request<PlacedPiece[]>(`/api/photos/${photoId}/pieces`),
+  movePiece: (itemId: string, productId: string, x: number, y: number, flip: boolean) =>
+    request<unknown>(`/api/plan-items/${itemId}/placement`, { method: 'PUT', body: JSON.stringify({ product_id: productId, x, y, flip }) }),
   removeItem: (itemId: string) => request<void>(`/api/plan-items/${itemId}`, { method: 'DELETE' }),
 }
 
 export const amd = (n: number | null | undefined) => (n == null ? '–' : `${n.toLocaleString('en-US')} ֏`)
 /** Store names start with the product type in Armenian ("Բազմոց" = sofa); the app shows it separately. */
-export const shortName = (name: string) => name.replace(/^\S+\s+(?=[A-Z])/, '')
+export const shortName = (name: string) => {
+  // "Բազմոց HOBEL ANGEL 2 F/P BROWN BELLA 6/ BENORRY 1012 (1)" -> "Hobel Angel 2 F/P"
+  const latin = name.replace(/^\S+\s+(?=[A-Z])/, '').split(/\s\/|\/\s|\(/)[0].trim()
+  const words = latin.split(/\s+/).slice(0, 4).map(w => (/^[A-Z]{2,}$/.test(w) ? w[0] + w.slice(1).toLowerCase() : w))
+  return words.join(' ') || name
+}
 export const label = (choices: Choice[] | undefined, code: string | null | undefined) => choices?.find(c => c.code === code)?.label ?? ''
 
 /** True-scale size of a product standing with its front edge at photo row y (same maths as

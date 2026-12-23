@@ -1,104 +1,125 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { amd, api, label, type Options } from '../api'
-import { IconBack } from '../components/icons'
+import StyleArt from '../components/StyleArt'
+import { IconBack, IconBed, IconCamera, IconClose, IconDesk, IconDining, IconDoor, IconDots, IconGallery, IconHome, IconKids, IconKitchen, IconNone, IconPlus } from '../components/icons'
 
-const BUDGET_STEPS = [150000, 300000, 500000, 800000, 1200000, 2000000, 3000000, 5000000]
+const ROOM_ICONS: Record<string, () => React.JSX.Element> = {
+  living_room: IconHome, bedroom: IconBed, dining_room: IconDining, kitchen: IconKitchen,
+  kids_room: IconKids, office: IconDesk, hallway: IconDoor, other: IconDots,
+}
+const BUDGETS = [300000, 500000, 800000, 1200000, 2000000, 3000000]
+const SIZES = [
+  { code: 'small', label: 'Small · 3 × 3 m', l: 300, w: 300 },
+  { code: 'medium', label: 'Medium · 4.5 × 3.5 m', l: 450, w: 350 },
+  { code: 'large', label: 'Large · 6 × 4 m', l: 600, w: 400 },
+]
 
-/** Four questions before the first photo: what room, what style, how much, and (optional) how big. */
+/** New room in four steps, all taps: photo, room, style, budget and size. */
 export default function Setup({ options, onCancel, onCreated }: { options?: Options; onCancel: () => void; onCreated: (id: string) => void }) {
   const [step, setStep] = useState(0)
+  const [file, setFile] = useState<File | null>(null)
+  const [preview, setPreview] = useState<string | null>(null)
   const [roomType, setRoomType] = useState<string | null>(null)
-  const [style, setStyle] = useState<string | null>(null)
-  const [budgetIdx, setBudgetIdx] = useState(3)
-  const [noBudget, setNoBudget] = useState(false)
-  const [name, setName] = useState('')
-  const [size, setSize] = useState({ length: '', width: '', height: '' })
+  const [style, setStyle] = useState<string | null | undefined>(undefined)
+  const [budget, setBudget] = useState<number | null>(1200000)
+  const [size, setSize] = useState<string | null>('medium')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const num = (v: string) => (v ? Number(v) : null)
+  useEffect(() => { if (!file) { setPreview(null); return } const u = URL.createObjectURL(file); setPreview(u); return () => URL.revokeObjectURL(u) }, [file])
+
   async function create() {
     setBusy(true); setError('')
+    const s = SIZES.find(x => x.code === size)
     try {
       const r = await api.createProject({
-        name: name.trim() || label(options?.room_types, roomType) || 'My room',
-        room_type: roomType ?? 'other', style_code: style, budget_amd: noBudget ? null : BUDGET_STEPS[budgetIdx],
-        length_cm: num(size.length), width_cm: num(size.width), height_cm: num(size.height),
+        name: label(options?.room_types, roomType) || 'My room', room_type: roomType ?? 'other', style_code: style ?? null,
+        budget_amd: budget, length_cm: s?.l ?? null, width_cm: s?.w ?? null, height_cm: null,
       })
+      if (file) await api.uploadPhoto(r.id, file)
       onCreated(r.id)
     } catch (e) { setError((e as Error).message); setBusy(false) }
   }
 
-  const titles = ['What room is it?', 'Which style do you like?', 'What is your budget?', 'Name it, and its size if you know it']
-  const canNext = [roomType !== null, true, true, true][step]
+  const titles = ['Add your room photo', 'Which room is it?', 'Pick a style', 'Budget and size']
+  const pickInput = (camera: boolean) => (
+    <input type="file" accept="image/*" hidden {...(camera ? { capture: 'environment' as const } : {})} onChange={e => { const f = e.target.files?.[0]; if (f) setFile(f) }} />
+  )
 
   return (
-    <div className="setup">
-      <div className="setup-top">
-        <button className="icon-btn" onClick={() => (step === 0 ? onCancel() : setStep(step - 1))} aria-label="Back"><IconBack /></button>
-        <div className="steps" aria-label={`Step ${step + 1} of 4`}>
-          {titles.map((_, i) => <span key={i} className={i <= step ? 'on' : ''} />)}
-        </div>
-        <button className="ghost small" onClick={onCancel}>Cancel</button>
+    <div className="flow">
+      <div className="flow-top">
+        <button className="circle" onClick={() => (step === 0 ? onCancel() : setStep(step - 1))} aria-label="Back"><IconBack /></button>
+        <h1>New room</h1>
+        <button className="circle" onClick={onCancel} aria-label="Close"><IconClose /></button>
       </div>
 
-      <h1 className="setup-title">{titles[step]}</h1>
+      <div className="stepper" aria-label={`Step ${step + 1} of 4`}>
+        {titles.map((_, i) => (
+          <span key={i} style={{ display: 'contents' }}>
+            {i > 0 && <span className={`bar ${i <= step ? 'done' : ''}`} />}
+            <span className={`dot ${i < step ? 'done' : i === step ? 'now' : ''}`}>{i === step ? `Step ${i + 1}` : i + 1}</span>
+          </span>
+        ))}
+      </div>
 
-      {step === 0 && (
-        <div className="choice-grid">
-          {options?.room_types.map(r => (
-            <button key={r.code} className={`choice ${roomType === r.code ? 'on' : ''}`} onClick={() => { setRoomType(r.code); setStep(1) }}>
-              {r.label}
+      <h2 className="flow-title">{titles[step]}</h2>
+
+      <div>
+        {step === 0 && (preview
+          ? <div className="picked"><img src={preview} alt="Your room" /><button onClick={() => setFile(null)}>Change</button></div>
+          : <>
+              <div className="upload-cards">
+                <label className="upload-card"><span className="badge"><IconGallery /></span><span className="dashed"><IconPlus /> Gallery</span>{pickInput(false)}</label>
+                <label className="upload-card"><span className="badge"><IconCamera /></span><span className="dashed"><IconPlus /> Camera</span>{pickInput(true)}</label>
+              </div>
+              <div className="photo-tips"><span>Hold the phone level</span><span>Show the floor</span><span>A door helps</span></div>
+            </>)}
+
+        {step === 1 && (
+          <div className="tile-grid">
+            {options?.room_types.map(r => {
+              const Icon = ROOM_ICONS[r.code] ?? IconDots
+              return <button key={r.code} className={`tile ${roomType === r.code ? 'on' : ''}`} onClick={() => { setRoomType(r.code); setStep(2) }}><Icon /><span>{r.label}</span></button>
+            })}
+          </div>
+        )}
+
+        {step === 2 && (
+          <div className="tile-grid three">
+            {options?.styles.map(s => {
+              return (
+                <button key={s.code} className={`style-tile ${style === s.code ? 'on' : ''}`} onClick={() => { setStyle(s.code); setStep(3) }}>
+                  <span className="mood art-mood"><StyleArt code={s.code} /></span>
+                  {s.label}
+                </button>
+              )
+            })}
+            <button className={`style-tile ${style === null ? 'on' : ''}`} onClick={() => { setStyle(null); setStep(3) }}>
+              <span className="mood none"><IconNone /></span>No style
             </button>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
 
-      {step === 1 && (
-        <div className="choice-list">
-          {options?.styles.map(s => (
-            <button key={s.code} className={`choice tall ${style === s.code ? 'on' : ''}`} onClick={() => { setStyle(s.code); setStep(2) }}>
-              <span className="choice-name">{s.label}</span>
-              <span className="mist small">{s.description}</span>
-            </button>
-          ))}
-          <button className="ghost" onClick={() => { setStyle(null); setStep(2) }}>Not sure yet</button>
-        </div>
-      )}
-
-      {step === 2 && (
-        <div className="budget">
-          <div className={`budget-figure ${noBudget ? 'off' : ''}`}>{noBudget ? 'No limit' : amd(BUDGET_STEPS[budgetIdx])}</div>
-          <input type="range" min={0} max={BUDGET_STEPS.length - 1} step={1} value={budgetIdx} disabled={noBudget}
-                 onChange={e => setBudgetIdx(Number(e.target.value))} aria-label="Budget" />
-          <div className="budget-scale mist small"><span>{amd(BUDGET_STEPS[0])}</span><span>{amd(BUDGET_STEPS[BUDGET_STEPS.length - 1])}</span></div>
-          <label className="check-row"><input type="checkbox" checked={noBudget} onChange={e => setNoBudget(e.target.checked)} /> I don’t have a budget yet</label>
-          <p className="mist small">We keep a running total as you choose furniture, and warn you before you go over.</p>
-        </div>
-      )}
-
-      {step === 3 && (
-        <div className="form-stack">
-          <label className="field-label" htmlFor="rname">Name</label>
-          <input id="rname" placeholder={label(options?.room_types, roomType)} value={name} onChange={e => setName(e.target.value)} maxLength={100} />
-          <p className="field-label">Room size in cm <span className="mist">(optional, helps us say what fits)</span></p>
-          <div className="size-row">
-            {(['length', 'width', 'height'] as const).map(k => (
-              <label key={k} className="size-field">
-                <input inputMode="numeric" placeholder={k === 'height' ? '270' : k === 'length' ? '450' : '350'} value={size[k]}
-                       onChange={e => setSize({ ...size, [k]: e.target.value.replace(/\D/g, '') })} />
-                <span className="mist small">{k}</span>
-              </label>
-            ))}
+        {step === 3 && <>
+          <p className="sub-title" style={{ marginTop: 0 }}>Budget</p>
+          <div className="chip-grid">
+            {BUDGETS.map(b => <button key={b} className={`chip ${budget === b ? 'on' : ''}`} onClick={() => setBudget(b)}>{amd(b)}</button>)}
+            <button className={`chip ${budget === null ? 'on' : ''}`} onClick={() => setBudget(null)}>No limit</button>
+          </div>
+          <p className="sub-title">Room size</p>
+          <div className="chip-grid">
+            {SIZES.map(s => <button key={s.code} className={`chip ${size === s.code ? 'on' : ''}`} onClick={() => setSize(s.code)}>{s.label}</button>)}
+            <button className={`chip ${size === null ? 'on' : ''}`} onClick={() => setSize(null)}>Not sure</button>
           </div>
           {error && <p className="error">{error}</p>}
-        </div>
-      )}
+        </>}
+      </div>
 
-      <div className="setup-bottom">
-        {step < 3
-          ? (step > 0 && <button className="primary wide" disabled={!canNext} onClick={() => setStep(step + 1)}>Continue</button>)
-          : <button className="primary wide" disabled={busy} onClick={create}>{busy ? 'Creating' : 'Create room'}</button>}
+      <div className="flow-bottom">
+        {step === 0 && <button className="primary continue" disabled={!file} onClick={() => setStep(1)}>Continue</button>}
+        {step === 0 && !file && <button className="ghost wide" onClick={() => setStep(1)}>Add the photo later</button>}
+        {step === 3 && <button className="primary continue" disabled={busy} onClick={create}>{busy ? 'Creating your room…' : 'Create my room'}</button>}
       </div>
     </div>
   )

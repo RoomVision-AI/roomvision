@@ -32,7 +32,7 @@ import requests
 from app import config
 
 log = logging.getLogger("roomvision.storage")
-FOLDERS = ["cutouts", "uploads", "paint", "renders/app"]   # brought back at start-up
+FOLDERS = ["cutouts", "uploads", "paint", "seg", "renders/app"]   # brought back at start-up
 TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
 

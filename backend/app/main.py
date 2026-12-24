@@ -53,6 +53,12 @@ def _fetch_files() -> None:
             storage_sync.download(folders=["renders/app"])
         except Exception as e:
             log.error("could not fetch renders: %s", e)
+        if os.environ.get("RV_SEG", "on").lower() not in ("0", "off", "no", "false"):
+            from render.roomseg import fetch_model as fetch_room_model
+            try:
+                fetch_room_model(config.DATA_DIR)
+            except Exception as e:
+                log.error("could not fetch the room model (Furnish places from the camera alone): %s", e)
         if os.environ.get("RV_CLIP", "").lower() in ("1", "on", "yes", "true"):
             from app.similar import fetch_model
             try:
@@ -569,6 +575,34 @@ class FurnishRequest(BaseModel):
     avoid: list[str] = Field(default_factory=list, max_length=500)   # products already suggested in this room
 
 
+def _room_labels(ph):
+    """What the room photo shows, pixel by pixel (floor, wall, furniture...), computed once per photo
+    and kept next to it (data/seg/<photo id>.png, also in the bucket). None without the model."""
+    from render.roomseg import segmenter
+    rel = f"seg/{ph['id']}.png"
+    path = storage_sync.ensure(rel)
+    w, h = int(ph["width_px"]), int(ph["height_px"])
+    if path.exists():
+        lab = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        if lab is not None:
+            return cv2.resize(lab, (w, h), interpolation=cv2.INTER_NEAREST)
+    seg = segmenter(config.DATA_DIR)
+    if seg is None:
+        return None
+    img = cv2.imread(str(storage_sync.ensure(ph["storage_path"])))
+    if img is None:
+        return None
+    try:
+        lab = seg.labels(img)
+    except Exception as e:
+        print(f"[roomseg] could not label photo {ph['id']}: {e}")
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(path), lab)
+    storage_sync.keep(rel)
+    return cv2.resize(lab, (w, h), interpolation=cv2.INTER_NEAREST)
+
+
 @app.post("/api/photos/{photo_id}/furnish")
 def furnish(photo_id: str, body: FurnishRequest, user: User = Depends(current_user)):
     """One tap: choose a set for this room (type, style, budget left) and place it in the photo.
@@ -608,7 +642,7 @@ def furnish(photo_id: str, body: FurnishRequest, user: User = Depends(current_us
                                   float(r["width_cm"]) / 100, float(r["depth_cm"]) / 100, float(r["height_cm"]) / 100,
                                   float(r["camera_yaw_deg"]) if r["camera_yaw_deg"] is not None else 20.0,
                                   tuple(r["styles"] or ()))
-            if planner.fits_room(c, float(long_wall) if long_wall else None):
+            if planner.fits_room(c, float(long_wall) if long_wall else None) and planner.plausible(c):
                 by_cat.setdefault(r["category"], []).append(c)
         order = sorted((s for s in by_cat if s not in have and room_relevance(room["room_type"], s) < 100),
                        key=lambda s: (room_relevance(room["room_type"], s), -len(by_cat[s])))
@@ -617,7 +651,11 @@ def furnish(photo_id: str, body: FurnishRequest, user: User = Depends(current_us
         picks = planner.choose([by_cat[s] for s in order], budget_left, room["style_code"], body.round, avoid)
         if not picks:
             raise HTTPException(422, "nothing fits in the budget that is left")
-        spots = planner.layout(camera_of(ph), int(ph["width_px"]), int(ph["height_px"]), picks, variant=body.round)
+        labels = _room_labels(ph)
+        from render.roomseg import free_floor, furniture as furniture_mask
+        spots = planner.layout(camera_of(ph), int(ph["width_px"]), int(ph["height_px"]), picks, variant=body.round,
+                               free=None if labels is None else free_floor(labels),
+                               furniture=None if labels is None else furniture_mask(labels))
         placed = []
         for pick, x, y, flip in spots:
             c = pick.candidate

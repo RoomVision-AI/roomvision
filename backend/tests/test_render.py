@@ -157,3 +157,19 @@ def test_tables_and_stools_are_allowed_a_see_through_outline():
     from render.cutouts import min_solidity_for
     assert min_solidity_for("coffee-tables") < 0.4 and min_solidity_for("stools-poufs") < 0.4 and min_solidity_for("tv-units") < 0.4
     assert min_solidity_for("sofa") == 0.55 and min_solidity_for("armchairs") == 0.55 and min_solidity_for(None) == 0.55
+
+
+def test_no_dark_block_between_the_legs_of_a_table():
+    """A frame-legged coffee table: the floor between its legs stays visible (only a light shade),
+    instead of the whole area under the top being filled with contact shadow."""
+    from render.placement import contact_shadow
+    alpha = np.zeros((300, 600), np.uint8)
+    alpha[0:40, :] = 255                                   # the top
+    for x0 in (20, 400):                                   # two frames, each with a bar on the floor
+        alpha[40:300, x0:x0 + 12] = 255
+        alpha[40:300, x0 + 168:x0 + 180] = 255
+        alpha[288:300, x0:x0 + 180] = 255
+    shade = contact_shadow((800, 1000), alpha, 200, 700, 640)
+    between = shade[450:640, 420:580]                      # open floor between the two frames
+    assert between.mean() > 0.75                           # at most a light shade
+    assert shade[698, 300] < between.mean() - 0.15         # where a bar touches the floor it is darker

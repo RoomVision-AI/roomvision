@@ -220,20 +220,37 @@ def contact_shadow(room_shape: tuple, alpha: np.ndarray, x: int, contact_y: int,
         return np.ones((H, W), np.float32)
     pts = np.array(pts, np.int32)
 
-    # The convex hull of that edge spans from the underside of the base down to the
-    # straight lines joining the leg tips = the floor area hidden under the furniture.
+    # Only points that are ON the floor cast the contact shadow. On the floor means between the
+    # row where the back meets the floor and the front contact row. For a sofa that is almost
+    # every column (the base is just above the floor); for a table with frame legs, the columns
+    # between the legs end at the underside of the top, which hangs in the air: leaving those out
+    # keeps the floor between the legs visible instead of filling it with a dark block.
+    # "Close to the floor" also counts: a sofa base on short legs is within about a third of the
+    # piece's height above the front contact row; a table top is much higher than that.
+    tol = max(2, int(0.03 * ph))
+    on_floor = pts[(pts[:, 1] >= floor_back_y - tol) | (contact_y - pts[:, 1] <= 0.35 * ph)]
+    if len(on_floor) >= 3:
+        pts = on_floor
+
+    # The convex hull of that edge spans the floor area hidden under the furniture.
     under = np.zeros((H, W), np.float32)
     cv2.fillConvexPoly(under, cv2.convexHull(pts), 1.0)
 
-    # Soft ambient footprint: the same area, reaching back to where the sofa's rear
-    # meets the floor.
+    # Contact shadow is dark only close to the furniture itself (under a sofa base the gap is a
+    # few pixels high); in the open floor between table legs it fades out.
+    body = np.zeros((H, W), np.uint8)
+    _paste_gray(body, a.astype(np.uint8), x, y_top)
+    dist = cv2.distanceTransform(1 - body, cv2.DIST_L2, 3)
+    near = np.exp(-dist / max(3.0, 0.10 * pw))
+
+    # Soft ambient footprint: the same area, reaching back to where the back meets the floor.
     hull = cv2.convexHull(pts).reshape(-1, 2)
     back = hull.copy()
     back[:, 1] = np.minimum(back[:, 1], floor_back_y)
     foot = np.zeros((H, W), np.float32)
     cv2.fillConvexPoly(foot, cv2.convexHull(np.vstack([hull, back]).astype(np.int32)), 1.0)
 
-    tight = cv2.GaussianBlur(under, (0, 0), max(1.2, pw * 0.006))
+    tight = cv2.GaussianBlur(under * near, (0, 0), max(1.2, pw * 0.006))
     wide = cv2.GaussianBlur(foot, (0, 0), max(4.0, pw * 0.04))
     shade = np.clip(0.75 * tight + 0.45 * wide, 0, 1)
     return 1.0 - darkness * shade

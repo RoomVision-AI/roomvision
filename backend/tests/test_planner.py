@@ -107,3 +107,31 @@ def test_layout_is_a_living_room_arrangement():
         assert abs(tx - sx) < 60             # and centred on it
         assert abs(cx_ - sx) > 150           # the armchair stands beside the sofa
         assert sy > cam.horizon_y and ty <= 900
+
+
+def test_pieces_never_squeezed_into_each_other_on_a_narrow_phone_photo():
+    """Portrait phone photo: the group steps back to fit instead of pushing the armchair into the sofa."""
+    from app.planner import Pick
+    W, H = 1080, 1440
+    cam = RoomCamera(horizon_y=620, camera_height_m=1.4, focal_px=1150)
+    sofa, chair = cand("sofa", "sofa", 300_000, w=2.4), cand("chair", "armchairs", 100_000, w=0.9)
+    table = cand("table", "coffee-tables", 50_000, w=1.2)
+    for variant in range(4):
+        placed = layout(cam, W, H, [Pick(sofa, 1), Pick(chair, 1), Pick(table, 1)], variant)
+        metres = {}
+        for p, x, y, _ in placed:
+            Z = cam.focal_px * cam.camera_height_m / (y - cam.horizon_y)
+            metres[p.candidate.product_id] = ((x - W / 2) * Z / cam.focal_px, Z)
+            box = target_box(cam, Product(p.candidate.name, p.candidate.width_m, p.candidate.depth_m,
+                                          p.candidate.height_m, p.candidate.yaw_deg), y)
+            assert box["width_px"] / 2 <= x <= W - box["width_px"] / 2
+        (sX, sZ), (cX, cZ), (tX, tZ) = metres["sofa"], metres["chair"], metres["table"]
+        assert abs(cX - sX) >= (sofa.width_m + chair.width_m) / 2      # side by side, not overlapping
+        assert abs(tX - sX) < 0.05 and tZ < sZ                         # table centred in front
+
+
+def test_furnish_skips_a_coffee_table_with_a_dining_table_height():
+    from app.planner import plausible
+    ok = Candidate("t1", "t1", "coffee-tables", 50_000, 1.2, 0.6, 0.45, 20.0, ())
+    tall = Candidate("t2", "t2", "coffee-tables", 50_000, 1.4, 0.8, 0.76, 20.0, ())
+    assert plausible(ok) and not plausible(tall) and plausible(cand("sofa", "sofa", 1))

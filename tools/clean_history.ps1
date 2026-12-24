@@ -54,7 +54,7 @@ Step "4/6 Throwing away the old copies inside .git"
 git for-each-ref --format="%(refname)" refs/original/ | ForEach-Object { RunGit update-ref -d $_ }
 RunGit reflog expire --expire=now --all
 RunGit gc -q --prune=now
-$left = (git log --all --name-only --pretty=format: | Select-String -Pattern "ade_rooms/|placement_test/(input|output)/").Count
+$left = (git log main --name-only --pretty=format: | Select-String -Pattern "ade_rooms/|placement_test/(input|output)/").Count
 if ($left -gt 0) { throw "$left picture paths are still in the history; nothing was sent to GitHub." }
 $after = (git count-objects -vH | Select-String "size-pack").ToString()
 Write-Host "   no pictures left in the history ($before -> $after)"

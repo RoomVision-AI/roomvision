@@ -321,3 +321,23 @@ def test_snap_a_piece_finds_similar_products(client, engine):
                        files={"file": ("me.jpg", jpg.tobytes(), "image/jpeg")}).status_code == 422
     assert client.post("/api/similar", headers=H, files={"file": ("x.jpg", b"hello", "image/jpeg")}).status_code == 422
     assert client.post("/api/similar", files={"file": ("me.jpg", jpg.tobytes(), "image/jpeg")}).status_code == 401
+
+
+def test_furnish_uses_what_the_room_photo_shows(client, engine):
+    """With room labels saved for the photo (what the model writes), the pieces go on the free
+    floor only: here, the right half of the room; the left half is taken by furniture."""
+    import cv2
+    import numpy as np
+    from app import config
+    p = client.post("/api/projects", headers=H, json={"name": "Seen", "room_type": "living_room",
+                                                      "budget_amd": 2_000_000}).json()
+    ph = client.post(f"/api/projects/{p['id']}/photos", headers=H, files={"file": ("r.jpg", iphone_jpeg(), "image/jpeg")}).json()
+    lab = np.zeros((900, 1200), np.uint8)              # wall
+    lab[480:, 600:] = 3                                # free floor on the right
+    lab[480:, :600] = 23                               # the room's own sofa fills the left
+    (config.DATA_DIR / "seg").mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(config.DATA_DIR / "seg" / f"{ph['id']}.png"), lab)
+    out = client.post(f"/api/photos/{ph['id']}/furnish", headers=H, json={}).json()
+    assert out["pieces"]
+    for piece in out["pieces"]:
+        assert piece["x"] > 600 and piece["y"] > 480, piece          # on the free floor, not on the sofa

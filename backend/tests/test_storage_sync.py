@@ -27,10 +27,11 @@ class FakeBucket:
         return r
 
     def get(self, url, headers=None, timeout=None):
-        files = self.files
+        path = url.split("/object/b/")[1]
         class R:
-            content = files[url.split("/object/b/")[1]]
-            def raise_for_status(self): pass
+            status_code = 200 if path in self.files else 404
+            content = self.files.get(path, b"")
+            text = "" if path in self.files else "not found"
         return R()
 
 
@@ -61,3 +62,15 @@ def test_download_and_keep(tmp_path, monkeypatch):
             break
         time.sleep(0.02)
     assert bucket.puts == [("paint/m.png", "image/png")] and bucket.files["paint/m.png"] == b"mask"
+
+
+def test_a_missing_file_is_fetched_when_needed(tmp_path, monkeypatch):
+    bucket = FakeBucket()
+    monkeypatch.setenv("SUPABASE_URL", "https://x.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_KEY", "k")
+    monkeypatch.setenv("RV_BUCKET", "b")
+    monkeypatch.setattr(storage_sync.requests, "get", bucket.get)
+    p = storage_sync.ensure("cutouts/vega/1.png", tmp_path)
+    assert p.read_bytes() == b"png1"
+    assert not storage_sync.ensure("cutouts/vega/none.png", tmp_path).exists()      # not in the bucket either
+    assert not storage_sync.ensure("../secret", tmp_path).exists()

@@ -231,7 +231,7 @@ def product_cutout(product_id: str, user: User = Depends(media_user)):
     with engine().connect() as conn:
         path = conn.execute(text("SELECT cutout_path FROM product_images WHERE product_id = CAST(:id AS uuid) "
                                  "AND cutout_path IS NOT NULL LIMIT 1"), {"id": _valid_id(product_id)}).scalar()
-    if not path or not (config.DATA_DIR / path).exists():
+    if not path or not storage_sync.ensure(path).exists():
         raise HTTPException(404, "no cutout")
     return FileResponse(config.DATA_DIR / path, media_type="image/png",
                         headers={"Cache-Control": "private, max-age=86400"})
@@ -392,7 +392,7 @@ async def similar(file: UploadFile = File(...), x0: float = Form(0.0), y0: float
 def photo_image(photo_id: str, user: User = Depends(media_user)):
     with engine().connect() as conn:
         ph = _own_photo(conn, _valid_id(photo_id), user)
-    return FileResponse(config.DATA_DIR / ph["storage_path"], media_type="image/jpeg",
+    return FileResponse(storage_sync.ensure(ph["storage_path"]), media_type="image/jpeg",
                         headers={"Cache-Control": "private, max-age=86400"})
 
 
@@ -408,7 +408,7 @@ class DoorMarks(BaseModel):
 def set_calibration(photo_id: str, body: DoorMarks, user: User = Depends(current_user)):
     with engine().begin() as conn:
         ph = _own_photo(conn, _valid_id(photo_id), user)
-        img = cv2.imread(str(config.DATA_DIR / ph["storage_path"]))
+        img = cv2.imread(str(storage_sync.ensure(ph["storage_path"])))
         from render.calibration import RoomPhoto
         f35 = float(ph["focal_px"]) * 36.0 / max(ph["width_px"], ph["height_px"]) if ph["focal_source"] == "exif" else None
         try:
@@ -479,7 +479,7 @@ def paint(photo_id: str, body: PaintTap, user: User = Depends(current_user)):
     """Find the wall around the tapped point and paint it (one tap = one layer)."""
     with engine().begin() as conn:
         ph = _own_photo(conn, _valid_id(photo_id), user)
-        img = cv2.imread(str(config.DATA_DIR / ph["storage_path"]))
+        img = cv2.imread(str(storage_sync.ensure(ph["storage_path"])))
         mask = wall_mask(img, body.x, body.y)
         if not mask.any():
             raise HTTPException(422, "That spot does not look like a wall. Tap an open area of wall.")
@@ -647,7 +647,7 @@ def render_image(render_id: str, user: User = Depends(media_user)):
             WHERE re.id = CAST(:id AS uuid) AND p.owner_id = :u"""), {"id": _valid_id(render_id), "u": user.id}).scalar()
     if not path:
         raise HTTPException(404, "render not found")
-    return FileResponse(config.DATA_DIR / path, media_type="image/jpeg")
+    return FileResponse(storage_sync.ensure(path), media_type="image/jpeg")
 
 
 # ----------------------------------------------------------------------------- checklist (F-33, F-23, F-24)

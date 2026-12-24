@@ -1,6 +1,8 @@
 """Render helpers shared by the command line and the API."""
 from __future__ import annotations
 
+from app.storage_sync import ensure
+
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,7 +47,7 @@ def load_catalog_product(conn, data_dir: Path, product_id: str | None = None,
         raise NotPlaceable("this product has no size yet, so it cannot be placed at true scale")
     if not r["cutout_path"]:
         raise NotPlaceable("this product has no cutout yet")
-    cut = cv2.imread(str(data_dir / r["cutout_path"]), cv2.IMREAD_UNCHANGED)
+    cut = cv2.imread(str(ensure(r["cutout_path"], data_dir)), cv2.IMREAD_UNCHANGED)
     if cut is None:
         raise NotPlaceable("the cutout file is missing on this server")
     yaw = float(r["camera_yaw_deg"]) if r["camera_yaw_deg"] is not None else DEFAULT_PHOTO_YAW

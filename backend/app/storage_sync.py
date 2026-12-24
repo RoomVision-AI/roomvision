@@ -77,18 +77,35 @@ def download(data_dir: Path = config.DATA_DIR, folders: list[str] = FOLDERS) -> 
         return 0
     url, key, bucket = s
 
-    def fetch(path: str) -> None:
-        r = requests.get(f"{url}/storage/v1/object/{bucket}/{path}", headers=_headers(key), timeout=60)
-        r.raise_for_status()
-        target = data_dir / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(r.content)
-
     missing = [p for folder in folders for p in _list(url, key, bucket, folder) if not (data_dir / p).exists()]
     with ThreadPoolExecutor(8) as pool:
-        list(pool.map(fetch, missing))
-    log.info("downloaded %d files from bucket %s", len(missing), bucket)
-    return len(missing)
+        list(pool.map(lambda p: ensure(p, data_dir), missing))
+    got = sum((data_dir / p).exists() for p in missing)
+    log.info("bucket %s: %d of %d missing files downloaded (%s)", bucket, got, len(missing), ", ".join(folders))
+    return got
+
+
+def ensure(rel: str, data_dir: Path | None = None) -> Path:
+    """The local path of a saved file; if it is missing here but in the bucket, fetch it first.
+    So a server that lost its disk (or missed files at start-up) heals itself on first use."""
+    d = data_dir or config.DATA_DIR
+    target = d / rel
+    s = _settings()
+    if target.exists() or s is None or not rel or ".." in rel:
+        return target
+    url, key, bucket = s
+    try:
+        r = requests.get(f"{url}/storage/v1/object/{bucket}/{rel}", headers=_headers(key), timeout=30)
+        if r.status_code == 200:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".part")
+            tmp.write_bytes(r.content)
+            tmp.replace(target)
+        else:
+            log.warning("%s is not in bucket %s: %s %s", rel, bucket, r.status_code, r.text[:120])
+    except Exception as e:
+        log.error("could not fetch %s: %s", rel, e)
+    return target
 
 
 def _put(url: str, key: str, bucket: str, data_dir: Path, path: str) -> requests.Response:

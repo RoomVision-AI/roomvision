@@ -205,7 +205,8 @@ class Matcher:
                     pass
         ids, vecs, changed = [], [], False
         for pid, rel in rows:
-            path = self.data_dir / rel
+            from app.storage_sync import ensure
+            path = ensure(rel, self.data_dir)
             try:
                 mtime = path.stat().st_mtime
             except OSError:

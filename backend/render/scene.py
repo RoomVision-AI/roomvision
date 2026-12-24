@@ -3,6 +3,8 @@ saved piece of furniture, far ones first so nearer pieces cover them. A new piec
 tried ('extra') is drawn in the right order among them."""
 from __future__ import annotations
 
+from app.storage_sync import ensure
+
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,11 +47,11 @@ def saved_pieces(conn, photo_id, exclude_item: str | None = None) -> list[Piece]
 def compose(conn, data_dir: Path, photo, extra: Piece | None = None,
             with_furniture: bool = True, exclude_item: str | None = None) -> tuple[np.ndarray, dict | None]:
     """Returns (image, info about 'extra' or None). Raises like render_on_photo for 'extra'."""
-    img = cv2.imread(str(data_dir / photo["storage_path"]))
+    img = cv2.imread(str(ensure(photo["storage_path"], data_dir)))
     for mask_path, color in conn.execute(text(
             "SELECT mask_path, color_hex FROM paint_layers WHERE room_photo_id = :p ORDER BY created_at"),
             {"p": photo["id"]}).all():
-        mask = cv2.imread(str(data_dir / mask_path), cv2.IMREAD_GRAYSCALE)
+        mask = cv2.imread(str(ensure(mask_path, data_dir)), cv2.IMREAD_GRAYSCALE)
         if mask is not None and mask.shape == img.shape[:2]:
             img = apply_paint(img, mask, color)
     if not with_furniture:

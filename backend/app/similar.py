@@ -21,6 +21,7 @@ import numpy as np
 from sqlalchemy import text
 
 MODEL_NAME = "clip-vit-b32-vision.onnx"
+MODEL_URL = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx"
 CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], np.float32)
 CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], np.float32)
 WORK_SIDE = 320          # pictures are compared at this size: fast, and enough for colour/shape
@@ -156,7 +157,7 @@ class Matcher:
         self.lock = threading.Lock()
         self.cache: dict[str, dict[str, tuple[float, np.ndarray]]] = {"ai": {}, "colour": {}}
         self.clip: ClipEmbedder | None = None
-        self.clip_tried = False
+        self.clip_failed = False
         self.loaded_from_disk: set[str] = set()
 
     # which way?
@@ -164,13 +165,13 @@ class Matcher:
         return self.data_dir / "models" / MODEL_NAME
 
     def method(self) -> str:
-        if not self.clip_tried:
-            self.clip_tried = True
-            if self.model_path().exists():
-                try:
-                    self.clip = ClipEmbedder(self.model_path())
-                except Exception as e:   # missing onnxruntime or a broken file: fall back, say why
-                    print(f"[similar] CLIP model not usable, matching by colour and shape: {e}")
+        # checked on every search, so a model that arrives later (server download) is picked up
+        if self.clip is None and not self.clip_failed and self.model_path().exists():
+            try:
+                self.clip = ClipEmbedder(self.model_path())
+            except Exception as e:   # missing onnxruntime or a broken file: fall back, say why
+                self.clip_failed = True
+                print(f"[similar] CLIP model not usable, matching by colour and shape: {e}")
         return "ai" if self.clip else "colour"
 
     # vectors
@@ -243,6 +244,26 @@ class Matcher:
         sims = mat @ q
         order = np.argsort(-sims)[:k]
         return method, [(ids[i], float(sims[i])) for i in order]
+
+
+def fetch_model(data_dir: Path, url: str = MODEL_URL) -> Path:
+    """Download the CLIP file once into data/models (used by the laptop script and the server)."""
+    import requests
+    target = data_dir / "models" / MODEL_NAME
+    if target.exists():
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_suffix(".part")
+    with requests.get(url, stream=True, timeout=60) as r:
+        r.raise_for_status()
+        with open(part, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                f.write(chunk)
+    if part.stat().st_size < 50 * 1024 * 1024:
+        part.unlink()
+        raise RuntimeError("the download is too small to be the model")
+    part.replace(target)
+    return target
 
 
 _matchers: dict[Path, Matcher] = {}

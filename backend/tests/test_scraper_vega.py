@@ -89,3 +89,21 @@ def test_stops_when_store_is_overloaded(store):
     PAGES["/en/busy.html"] = (429, b"slow down")
     with pytest.raises(StoreAskedUsToStop):
         client.get(base + "/en/busy.html", kind="pages")
+
+
+def test_categories_and_samples(store, capsys, monkeypatch, tmp_path):
+    base, client = store
+    sm = "http://www.sitemaps.org/schemas/sitemap/0.9"
+    items = [f"{base}/furniture-interior/bedroom/beds/bed-{i}.html" for i in range(6)] + \
+            [f"{base}/furniture-interior/living-room-furniture/sofas/s-{i}.html" for i in range(7)] + \
+            [f"{base}/furniture-interior/kitchen/stools/stool-1.html", f"{base}/en/kitchen/pans/p.html"]
+    PAGES["/sitemap-products-1.xml"] = (200, (f'<urlset xmlns="{sm}">' + "".join(
+        f"<url><loc>{u}</loc></url>" for u in items) + "</urlset>").encode())
+    PAGES["/furniture-interior/bedroom/beds/bed-0.html"] = (200, b"<html>bed</html>")
+    monkeypatch.setattr(vega, "SAMPLE_DIR", tmp_path / "samples")
+    vega.categories(client, sample=True)
+    out = capsys.readouterr().out
+    assert "7  /furniture-interior/living-room-furniture/sofas/" in out
+    assert "6  /furniture-interior/bedroom/beds/" in out
+    saved = sorted(p.name for p in (tmp_path / "samples").iterdir())
+    assert saved == ["furniture-interior__bedroom__beds.html"]     # sofas skipped, stools too few

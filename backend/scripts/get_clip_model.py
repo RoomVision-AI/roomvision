@@ -17,9 +17,7 @@ import numpy as np   # noqa: E402
 import requests      # noqa: E402
 
 from app import config                       # noqa: E402
-from app.similar import MODEL_NAME, ClipEmbedder   # noqa: E402
-
-URL = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx"
+from app.similar import MODEL_NAME, MODEL_URL as URL, ClipEmbedder   # noqa: E402
 
 
 def main() -> None:

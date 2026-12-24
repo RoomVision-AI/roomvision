@@ -16,6 +16,9 @@ UPLOAD_DIR = DATA_DIR / "uploads"
 RENDER_DIR = DATA_DIR / "renders" / "app"
 MAX_PHOTO_SIDE = int(os.environ.get("MAX_PHOTO_SIDE", "1600"))   # uploads are resized to this
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "15"))
+# The built web app (npm run build). When it exists, the API serves it too, so one address
+# runs everything (no CORS, HTTPS from the host, installable on iPhone).
+WEB_DIST = Path(os.environ.get("RV_WEB_DIST", BACKEND_DIR.parent / "web" / "dist"))
 CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
 
 # Invite-only access: ACCESS_CODES="lilit=code1,mariam=code2,selina=code3,jury=code4"

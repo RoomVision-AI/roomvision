@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 
@@ -21,7 +22,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from app import config
+from app import config, storage_sync
 from app.options import ROOM_CODES, ROOM_TYPES, STYLE_CODES, STYLES, room_relevance
 from app.deps import User, current_user, engine
 from render.calibration import calibrate, load_room_photo
@@ -33,6 +34,33 @@ from render.service import NotPlaceable
 app = FastAPI(title="RoomVision AI API", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS, allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Render-Info"])
+
+@app.on_event("startup")
+def _fetch_files() -> None:
+    """On a fresh server: copy cutouts, room photos and paint from the private Supabase bucket
+    (if configured), then saved renders and, if RV_CLIP=on, the CLIP model in the background."""
+    import logging
+    import threading
+    from app import storage_sync
+    log = logging.getLogger("roomvision.storage")
+    try:
+        storage_sync.download(folders=["cutouts", "uploads", "paint"])
+    except Exception as e:                     # the API still starts; placing furniture will say what is missing
+        log.error("could not fetch files: %s", e)
+
+    def later() -> None:
+        try:
+            storage_sync.download(folders=["renders/app"])
+        except Exception as e:
+            log.error("could not fetch renders: %s", e)
+        if os.environ.get("RV_CLIP", "").lower() in ("1", "on", "yes", "true"):
+            from app.similar import fetch_model
+            try:
+                fetch_model(config.DATA_DIR)
+            except Exception as e:
+                log.error("could not fetch the CLIP model (Snap matches by colour and shape): %s", e)
+    threading.Thread(target=later, daemon=True).start()
+
 
 STALE_PRICE_DAYS = 7     # F-24: prices older than this get a "confirm in store" warning
 
@@ -315,6 +343,7 @@ async def upload_photo(project_id: str, file: UploadFile = File(...), user: User
         rel = f"uploads/{photo_id}.jpg"
         (config.DATA_DIR / "uploads").mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(config.DATA_DIR / rel), photo.bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        storage_sync.keep(rel)
         f = cal.as_db_fields()
         row = conn.execute(text("""
             INSERT INTO room_photos (id, room_id, storage_path, width_px, height_px, horizon_y, camera_height_m,
@@ -458,6 +487,7 @@ def paint(photo_id: str, body: PaintTap, user: User = Depends(current_user)):
         rel = f"paint/{layer_id}.png"
         (config.DATA_DIR / "paint").mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(config.DATA_DIR / rel), mask)
+        storage_sync.keep(rel)
         conn.execute(text("""INSERT INTO paint_layers (id, room_photo_id, mask_path, color_hex, color_name)
                              VALUES (:id, :p, :m, :c, :n)"""),
                      {"id": layer_id, "p": ph["id"], "m": rel, "c": body.color.lower(), "n": body.color_name})
@@ -521,6 +551,7 @@ def save_render(photo_id: str, body: Placement, user: User = Depends(current_use
         rel = f"renders/app/{render_id}.jpg"
         (config.DATA_DIR / "renders" / "app").mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(config.DATA_DIR / rel), out, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        storage_sync.keep(rel)
         conn.execute(text("INSERT INTO renders (id, plan_id, room_photo_id, track, storage_path) "
                           "VALUES (:id, :plan, :ph, 'A', :path)"),
                      {"id": render_id, "plan": plan_id, "ph": ph["id"], "path": rel})
@@ -728,3 +759,22 @@ def delete_item(item_id: str, user: User = Depends(current_user)):
         conn.execute(text("DELETE FROM plan_items WHERE id = :id"), {"id": it["id"]})
         conn.execute(text("UPDATE plans SET total_amd = (SELECT COALESCE(sum(line_total_amd), 0) FROM plan_items "
                           "WHERE plan_id = :p) WHERE id = :p"), {"p": it["plan_id"]})
+
+
+# ----------------------------------------------------------------------------- the web app
+# Registered last, so every /api route above wins. Only active when web/dist exists
+# (after `npm run build`, or in the Docker image).
+
+if (config.WEB_DIST / "index.html").is_file():
+    _web_root = config.WEB_DIST.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def web_app(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404, "not found")
+        target = (_web_root / path).resolve()
+        if path and target.is_file() and _web_root in target.parents:
+            # Vite puts a content hash in asset names, so they can be cached for a long time
+            cache = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
+            return FileResponse(target, headers={"Cache-Control": cache})
+        return FileResponse(_web_root / "index.html", headers={"Cache-Control": "no-cache"})

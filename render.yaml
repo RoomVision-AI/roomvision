@@ -1,0 +1,24 @@
+# Render Blueprint: Dashboard -> New -> Blueprint -> pick this repository.
+# Secrets are NOT stored here: Render asks for each "sync: false" value when you create it.
+services:
+  - type: web
+    name: roomvision
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL          # Supabase Session pooler string, postgresql+psycopg://...
+        sync: false
+      - key: ACCESS_CODES          # lilit=...,mariam=...,selina=...,jury=...
+        sync: false
+      - key: SUPABASE_URL          # https://<project>.supabase.co
+        sync: false
+      - key: SUPABASE_SERVICE_KEY  # secret key, server only
+        sync: false
+      - key: RV_BUCKET
+        value: roomvision-private
+      - key: RV_CLIP               # "on" = download the CLIP model at start-up so Snap matches by AI.
+        value: "off"               # Off on the free plan (512 MB memory); Snap then matches by colour and shape.
+      - key: CORS_ORIGINS          # same address serves the app, so this can stay empty
+        value: ""

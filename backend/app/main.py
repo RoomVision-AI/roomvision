@@ -398,8 +398,10 @@ async def similar(file: UploadFile = File(...), x0: float = Form(0.0), y0: float
 def photo_image(photo_id: str, user: User = Depends(media_user)):
     with engine().connect() as conn:
         ph = _own_photo(conn, _valid_id(photo_id), user)
-    return FileResponse(storage_sync.ensure(ph["storage_path"]), media_type="image/jpeg",
-                        headers={"Cache-Control": "private, max-age=86400"})
+    path = storage_sync.ensure(ph["storage_path"])
+    if not path.exists():
+        raise HTTPException(404, "this room's photo is missing: add the photo again")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 class DoorMarks(BaseModel):

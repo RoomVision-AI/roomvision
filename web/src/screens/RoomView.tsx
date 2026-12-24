@@ -17,6 +17,7 @@ export default function RoomView({ projectId, roomType, styleCode, budget, roomS
   photo: Photo; action?: QuickAction; tryOn?: { product: Product; all: Product[] }; photoCount: number; onNextPhoto: () => void; addPhoto: ReactNode
   onSaved: () => void; onPhotoChange: (p: Photo) => void
 }) {
+  const [photoLost, setPhotoLost] = useState(false)
   const [tool, setTool] = useState<Tool>(action === 'paint' ? 'paint' : action === 'measure' ? 'measure' : 'furniture')
   const [doorTop, setDoorTop] = useState<number | null>(null)
   const [doorCm, setDoorCm] = useState(200)
@@ -218,11 +219,21 @@ export default function RoomView({ projectId, roomType, styleCode, budget, roomS
     : drag ? (ghost ? 'Let go' : 'Lower, onto the floor')
     : product ? (preview ? 'Drag to move' : 'Drag it onto the floor') : ''
 
+  if (photoLost) return (
+    <section className="room">
+      <div className="photo-lost">
+        <h2>This photo didn't survive</h2>
+        <p>It was taken before the server kept photos safely. Add it again and everything works as before.</p>
+        {addPhoto}
+      </div>
+    </section>
+  )
+
   return (
     <section className="room">
       <div ref={stageRef} className={`stage ${busy ? 'busy' : ''} ${canDrag ? 'draggable' : ''}`}
            onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)} onClick={tap}>
-        <img src={src} alt="Your room" draggable={false} />
+        <img src={src} alt="Your room" draggable={false} onError={() => { fetch(media(photo.image_url)).then(r => { if (r.status === 404) setPhotoLost(true) }).catch(() => {}) }} />
         {drag && <div className="horizon" style={{ top: pct(cal.horizon_y, photo.height_px) }} />}
         {ghost && product?.cutout_url && (
           <img className="ghost" src={media(product.cutout_url)} alt="" draggable={false}

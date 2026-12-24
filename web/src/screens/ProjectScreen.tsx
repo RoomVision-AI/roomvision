@@ -60,6 +60,12 @@ export default function ProjectScreen({ projectId, action, tryOn, onBack }: { pr
           </div>)}
 
       {project && showList && <ChecklistView projectId={projectId} onChange={reload} />}
+      {project && !showList && (
+        <button className="delete-room" onClick={async () => {
+          if (!window.confirm(`Delete "${project.name}" with its photos and furniture?`)) return
+          await api.deleteProject(projectId); onBack()
+        }}>Delete this room</button>
+      )}
     </main>
   )
 }

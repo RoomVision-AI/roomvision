@@ -19,6 +19,8 @@ export default function Home({ user, options, onLogout, onNew, onOpen, onAllRoom
   onOpen: (id: string, action?: QuickAction) => void; onAllRooms: () => void
 }) {
   const [rooms, setRooms] = useState<ProjectSummary[] | null>(null)
+  const [broken, setBroken] = useState<Set<string>>(new Set())
+  const markBroken = (u: string) => setBroken(b => new Set(b).add(u))
   useEffect(() => { api.projects().then(setRooms).catch(() => setRooms([])) }, [])
   const latest = rooms?.find(r => r.photos > 0)
 
@@ -30,7 +32,9 @@ export default function Home({ user, options, onLogout, onNew, onOpen, onAllRoom
       <h1 className="big-title">Home</h1>
 
       <button className="hero" onClick={onNew}>
-        {latest?.cover_url ? <img className="hero-photo" src={media(latest.cover_url)} alt="" /> : <div className="hero-art"><IconSofa /></div>}
+        {latest?.cover_url && !broken.has(latest.cover_url)
+          ? <img className="hero-photo" src={media(latest.cover_url)} alt="" onError={() => markBroken(latest.cover_url!)} />
+          : <div className="hero-art"><IconSofa /></div>}
         <div className="hero-body">
           <div><h3>Furnish a new room</h3><p>Real Armenian furniture, true to size</p></div>
           <span className="button accent try">Try <IconChevron /></span>
@@ -56,7 +60,7 @@ export default function Home({ user, options, onLogout, onNew, onOpen, onAllRoom
         <div className="carousel">
           {rooms.map(r => (
             <button key={r.id} className="room-tile" onClick={() => onOpen(r.id)}>
-              {r.cover_url ? <img src={media(r.cover_url)} alt="" /> : <div className="room-tile-empty" />}
+              {r.cover_url && !broken.has(r.cover_url) ? <img src={media(r.cover_url)} alt="" onError={() => markBroken(r.cover_url!)} /> : <div className="room-tile-empty" />}
               <div className="room-tile-text">
                 <span className="room-tile-name">{r.name}</span>
                 <span className="p-store">{[label(options?.styles, r.style_code), r.budget_amd ? amd(r.budget_amd) : ''].filter(Boolean).join(' · ')}</span>
